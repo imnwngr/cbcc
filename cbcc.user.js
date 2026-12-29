@@ -412,7 +412,7 @@
       '  right: 16px;',
       '  bottom: 16px;',
       '  z-index: 2147483000;',
-      '  width: 368px;',
+      '  width: 392px;',
       '  max-width: calc(100vw - 24px);',
       '  max-height: calc(100vh - 28px);',
       '  display: flex;',
@@ -420,13 +420,13 @@
       '  overflow: hidden;',
       '  padding: 0;',
       '  margin: 0;',
-      '  background: rgba(15, 23, 42, 0.94);',
+      '  background: rgba(15, 23, 42, 0.96);',
       '  -webkit-backdrop-filter: blur(12px);',
       '  backdrop-filter: blur(12px);',
       '  color: #e2e8f0;',
-      '  border: 1px solid rgba(148, 163, 184, 0.24);',
+      '  border: 1px solid rgba(148, 163, 184, 0.26);',
       '  border-radius: 16px;',
-      '  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;',
+      '  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;',
       '  font: 13px/1.42 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;',
       '  text-align: left;',
       '  letter-spacing: normal;',
@@ -439,8 +439,8 @@
       '  justify-content: space-between;',
       '  gap: 8px;',
       '  flex-shrink: 0;',
-      '  padding: 11px 14px;',
-      '  background: linear-gradient(135deg, rgba(30, 41, 59, 0.95), rgba(15, 23, 42, 0.95));',
+      '  padding: 10px 14px;',
+      '  background: linear-gradient(135deg, rgba(30, 41, 59, 0.98), rgba(15, 23, 42, 0.98));',
       '  border-bottom: 1px solid rgba(148, 163, 184, 0.16);',
       '}',
       '#tio-gemini-panel .tio-brand { display: flex; align-items: center; gap: 7px; min-width: 0; }',
@@ -453,16 +453,39 @@
       '#tio-gemini-panel .tio-badges { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }',
       '#tio-gemini-panel .tio-chip {',
       '  font: 600 10.5px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
-      '  color: #cbd5e1; background: rgba(51, 65, 85, 0.65);',
-      '  border: 1px solid rgba(148, 163, 184, 0.28);',
+      '  color: #cbd5e1; background: rgba(51, 65, 85, 0.72);',
+      '  border: 1px solid rgba(148, 163, 184, 0.3);',
       '  padding: 2px 7px; border-radius: 6px; white-space: nowrap;',
       '}',
       '#tio-gemini-panel .tio-chip-sp {',
       '  color: #67e8f9; background: rgba(6, 182, 212, 0.16);',
-      '  border-color: rgba(34, 211, 238, 0.42);',
+      '  border-color: rgba(34, 211, 238, 0.45);',
+      '}',
+      '#tio-gemini-panel .tio-tabs {',
+      '  display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;',
+      '  flex-shrink: 0; padding: 7px 12px;',
+      '  background: rgba(15, 23, 42, 0.85);',
+      '  border-bottom: 1px solid rgba(148, 163, 184, 0.14);',
+      '}',
+      '#tio-gemini-panel .tio-tab {',
+      '  appearance: none; -webkit-appearance: none;',
+      '  margin: 0; padding: 6px 8px; min-height: 0;',
+      '  border-radius: 8px; border: 1px solid transparent;',
+      '  background: transparent; background-image: none; box-shadow: none; text-shadow: none;',
+      '  color: #94a3b8;',
+      '  font: 600 12px/1.2 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;',
+      '  text-transform: none; letter-spacing: normal;',
+      '  cursor: pointer; white-space: nowrap;',
+      '  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;',
+      '}',
+      '#tio-gemini-panel .tio-tab:hover { color: #e2e8f0; background: rgba(51, 65, 85, 0.42); }',
+      '#tio-gemini-panel .tio-tab.is-active {',
+      '  color: #f8fafc; background: rgba(59, 130, 246, 0.22);',
+      '  border-color: rgba(96, 165, 250, 0.45);',
       '}',
       '#tio-gemini-panel .tio-body {',
       '  flex: 1 1 auto;',
+      '  min-height: 0;',
       '  overflow-y: auto;',
       '  padding: 11px 12px 12px;',
       '  display: flex;',
@@ -471,6 +494,10 @@
       '  scrollbar-width: thin;',
       '  scrollbar-color: rgba(100, 116, 139, 0.6) transparent;',
       '}',
+      '#tio-gemini-panel .tio-body > * { flex-shrink: 0; }',
+      '#tio-gemini-panel .tio-pane { display: none; flex-direction: column; gap: 9px; flex-shrink: 0; }',
+      '#tio-gemini-panel .tio-pane.is-active { display: flex; }',
+      '#tio-gemini-panel .tio-pane > * { flex-shrink: 0; }',
       '#tio-gemini-panel .tio-body::-webkit-scrollbar, #tio-gemini-panel .tio-log::-webkit-scrollbar { width: 6px; }',
       '#tio-gemini-panel .tio-body::-webkit-scrollbar-thumb, #tio-gemini-panel .tio-log::-webkit-scrollbar-thumb {',
       '  background: rgba(100, 116, 139, 0.55); border-radius: 999px;',
@@ -479,19 +506,21 @@
       '  margin: 0; font-size: 11.5px; color: #94a3b8; line-height: 1.4;',
       '}',
       '#tio-gemini-panel .tio-card {',
-      '  background: rgba(30, 41, 59, 0.56);',
-      '  border: 1px solid rgba(148, 163, 184, 0.15);',
+      '  background: rgba(30, 41, 59, 0.58);',
+      '  border: 1px solid rgba(148, 163, 184, 0.16);',
       '  border-radius: 11px;',
-      '  padding: 9px 10px;',
+      '  padding: 10px 11px;',
       '  display: flex;',
       '  flex-direction: column;',
-      '  gap: 7px;',
+      '  gap: 8px;',
+      '  flex-shrink: 0;',
       '}',
       '#tio-gemini-panel .tio-card-title {',
       '  font-size: 10.5px; font-weight: 700; text-transform: uppercase;',
       '  letter-spacing: 0.05em; color: #94a3b8; margin: 0;',
       '}',
       '#tio-gemini-panel .tio-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }',
+      '#tio-gemini-panel .tio-grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }',
       '#tio-gemini-panel .tio-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }',
       '#tio-gemini-panel .tio-row-left { display: flex; align-items: center; gap: 7px; min-width: 0; }',
       '#tio-gemini-panel .tio-flex { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
@@ -501,7 +530,7 @@
       '  margin: 0; padding: 7px 10px; min-height: 0;',
       '  border-radius: 8px;',
       '  border: 1px solid rgba(148, 163, 184, 0.25);',
-      '  background: rgba(51, 65, 85, 0.72);',
+      '  background: rgba(51, 65, 85, 0.78);',
       '  background-image: none;',
       '  color: #f1f5f9;',
       '  font: 600 12px/1.25 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;',
@@ -510,10 +539,10 @@
       '  cursor: pointer;',
       '  transition: background 0.14s ease, border-color 0.14s ease, transform 0.08s ease, opacity 0.14s ease;',
       '}',
-      '#tio-gemini-panel .tio-btn:hover:not(:disabled) { background: rgba(71, 85, 105, 0.92); border-color: rgba(148, 163, 184, 0.45); }',
+      '#tio-gemini-panel .tio-btn:hover:not(:disabled) { background: rgba(71, 85, 105, 0.94); border-color: rgba(148, 163, 184, 0.48); }',
       '#tio-gemini-panel .tio-btn:active:not(:disabled) { transform: translateY(1px); }',
       '#tio-gemini-panel .tio-btn:disabled { opacity: 0.42; cursor: not-allowed; }',
-      '#tio-gemini-panel .tio-btn-sm { padding: 4px 8px; font-size: 11.5px; border-radius: 7px; }',
+      '#tio-gemini-panel .tio-btn-sm { padding: 5px 9px; font-size: 11.5px; border-radius: 7px; }',
       '#tio-gemini-panel .tio-btn-primary {',
       '  background: linear-gradient(135deg, #059669, #10b981);',
       '  border-color: rgba(52, 211, 153, 0.48); color: #fff;',
@@ -532,19 +561,41 @@
       '#tio-gemini-panel .tio-btn-cert:hover:not(:disabled) { background: linear-gradient(135deg, #1d4ed8, #4338ca); }',
       '#tio-gemini-panel .tio-btn-hk {',
       '  font: 600 11.5px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
-      '  background: rgba(15, 23, 42, 0.9); border-color: rgba(148, 163, 184, 0.34); color: #e2e8f0;',
-      '  padding: 5px 9px; min-width: 108px;',
+      '  background: rgba(15, 23, 42, 0.92); border-color: rgba(148, 163, 184, 0.36); color: #f8fafc;',
+      '  padding: 5px 10px; min-width: 122px;',
       '}',
       '#tio-gemini-panel .tio-btn-hk.is-recording {',
-      '  border-color: #f59e0b; color: #fde68a; background: rgba(120, 53, 15, 0.45);',
+      '  border-color: #f59e0b; color: #fde68a; background: rgba(120, 53, 15, 0.55);',
+      '  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);',
       '}',
+      '#tio-gemini-panel .tio-hk-manual {',
+      '  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;',
+      '  padding: 6px 8px; border-radius: 8px;',
+      '  background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(148, 163, 184, 0.14);',
+      '}',
+      '#tio-gemini-panel .tio-hk-mod {',
+      '  display: inline-flex; align-items: center; gap: 4px; margin: 0;',
+      '  font-size: 11px; color: #cbd5e1; cursor: pointer; user-select: none;',
+      '}',
+      '#tio-gemini-panel .tio-hk-mod input { width: auto; height: auto; margin: 0; accent-color: #3b82f6; }',
+      '#tio-gemini-panel .tio-select {',
+      '  appearance: auto; -webkit-appearance: menulist;',
+      '  margin: 0; padding: 3px 5px; width: 72px; min-height: 0;',
+      '  border-radius: 6px; border: 1px solid rgba(100, 116, 139, 0.55);',
+      '  background: rgba(2, 6, 23, 0.85); color: #f8fafc;',
+      '  font: 600 11px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
+      '}',
+      '#tio-gemini-panel .tio-hk-msg { margin: 0; font-size: 11px; line-height: 1.3; color: #94a3b8; }',
+      '#tio-gemini-panel .tio-hk-msg:empty { display: none; }',
+      '#tio-gemini-panel .tio-hk-msg[data-tone="ok"] { color: #6ee7b7; }',
+      '#tio-gemini-panel .tio-hk-msg[data-tone="warn"] { color: #fde68a; }',
       '#tio-gemini-panel .tio-lbl {',
       '  display: flex; align-items: center; justify-content: space-between; gap: 8px;',
       '  margin: 0; font: 500 12.5px/1.35 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;',
       '  color: #e2e8f0; cursor: pointer;',
       '}',
       '#tio-gemini-panel .tio-field-lbl {',
-      '  display: block; margin: 4px 0 0; font-size: 11.5px; color: #cbd5e1; font-weight: 500;',
+      '  display: block; margin: 0; font-size: 11.5px; color: #cbd5e1; font-weight: 500;',
       '}',
       '#tio-gemini-panel .tio-switch {',
       '  position: relative; display: inline-block; width: 34px; height: 19px; flex-shrink: 0;',
@@ -570,20 +621,20 @@
       '  background: #0891b2; border-color: rgba(34, 211, 238, 0.65);',
       '}',
       '#tio-gemini-panel .tio-input, #tio-gemini-panel .tio-textarea {',
-      '  display: block; width: 100%; margin: 3px 0 0; padding: 6px 8px;',
+      '  display: block; width: 100%; margin: 3px 0 0; padding: 7px 9px;',
       '  border-radius: 7px; border: 1px solid rgba(100, 116, 139, 0.55);',
-      '  background: rgba(2, 6, 23, 0.72); color: #f8fafc;',
+      '  background: rgba(2, 6, 23, 0.78); color: #f8fafc;',
       '  font: 500 12px/1.38 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;',
       '  box-shadow: none; outline: none;',
       '}',
-      '#tio-gemini-panel .tio-input:focus, #tio-gemini-panel .tio-textarea:focus {',
+      '#tio-gemini-panel .tio-input:focus, #tio-gemini-panel .tio-textarea:focus, #tio-gemini-panel .tio-select:focus {',
       '  border-color: #60a5fa; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);',
       '}',
       '#tio-gemini-panel .tio-textarea {',
       '  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
-      '  font-size: 11.5px; resize: vertical; min-height: 68px;',
+      '  font-size: 12px; line-height: 1.45; resize: vertical; min-height: 150px;',
       '}',
-      '#tio-gemini-panel .tio-num { width: 64px; text-align: center; margin: 0; padding: 4px 6px; }',
+      '#tio-gemini-panel .tio-num { width: 68px; text-align: center; margin: 0; padding: 4px 6px; }',
       '#tio-gemini-panel .tio-gate-dot {',
       '  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: #64748b;',
       '  box-shadow: 0 0 0 2px rgba(255,255,255,0.08);',
@@ -592,27 +643,11 @@
       '  font-size: 11.5px; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
       '}',
       '#tio-gemini-panel .tio-hint {',
-      '  margin: 0; font-size: 10.5px; color: #94a3b8; line-height: 1.35;',
+      '  margin: 0; font-size: 10.5px; color: #94a3b8; line-height: 1.38;',
       '}',
-      '#tio-gemini-panel .tio-details {',
-      '  background: rgba(30, 41, 59, 0.44);',
-      '  border: 1px solid rgba(148, 163, 184, 0.14);',
-      '  border-radius: 11px;',
-      '  overflow: hidden;',
-      '}',
-      '#tio-gemini-panel .tio-details summary {',
-      '  cursor: pointer; user-select: none; list-style: none;',
-      '  padding: 8px 10px; font-size: 12px; font-weight: 600; color: #cbd5e1;',
-      '  display: flex; align-items: center; justify-content: space-between;',
-      '}',
-      '#tio-gemini-panel .tio-details summary::-webkit-details-marker { display: none; }',
-      '#tio-gemini-panel .tio-details summary::after { content: "▾"; font-size: 11px; color: #94a3b8; transition: transform 0.15s ease; }',
-      '#tio-gemini-panel .tio-details[open] summary::after { transform: rotate(180deg); }',
-      '#tio-gemini-panel .tio-details[open] summary { border-bottom: 1px solid rgba(148, 163, 184, 0.12); color: #f1f5f9; }',
-      '#tio-gemini-panel .tio-details-body { padding: 8px 10px 9px; display: flex; flex-direction: column; gap: 7px; }',
       '#tio-gemini-panel .tio-foot {',
       '  flex-shrink: 0; padding: 8px 12px 10px;',
-      '  background: rgba(2, 6, 23, 0.52);',
+      '  background: rgba(2, 6, 23, 0.56);',
       '  border-top: 1px solid rgba(148, 163, 184, 0.14);',
       '  display: flex; flex-direction: column; gap: 4px;',
       '}',
@@ -621,8 +656,8 @@
       '}',
       '#tio-gemini-panel .tio-hidden-note:empty { display: none; }',
       '#tio-gemini-panel .tio-log {',
-      '  margin: 0; padding: 6px 8px; max-height: 102px; overflow-y: auto;',
-      '  border-radius: 7px; background: rgba(2, 6, 23, 0.68);',
+      '  margin: 0; padding: 6px 8px; max-height: 90px; overflow-y: auto;',
+      '  border-radius: 7px; background: rgba(2, 6, 23, 0.72);',
       '  border: 1px solid rgba(51, 65, 85, 0.55);',
       '  color: #cbd5e1; white-space: pre-wrap; word-break: break-word;',
       '  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
@@ -638,10 +673,24 @@
     ensurePanelStyle();
   }
 
+  function setActiveTab(name) {
+    var allowed = (name === 'sheet' || name === 'settings') ? name : 'main';
+    UI.activeTab = allowed;
+    ssSet('tio_active_tab', allowed);
+    var p = document.getElementById('tio-gemini-panel');
+    if (!p) return;
+    Array.from(p.querySelectorAll('[data-tab]')).forEach(function (btn) {
+      btn.classList.toggle('is-active', btn.getAttribute('data-tab') === allowed);
+    });
+    Array.from(p.querySelectorAll('[data-pane]')).forEach(function (pane) {
+      pane.classList.toggle('is-active', pane.getAttribute('data-pane') === allowed);
+    });
+  }
+
   function syncPanelVisibility() {
     var p = document.getElementById('tio-gemini-panel');
     if (!p) return;
-    var spActive = UI.streamproof && (UI.spBlur || UI.spHiddenTab || UI.spShot || UI.spCaptureCount > 0);
+    var spActive = UI.streamproof && !UI.recordingHotkey && (UI.spBlur || UI.spHiddenTab || UI.spShot || UI.spCaptureCount > 0);
     var hide = UI.hidden || UI.printing || spActive;
     if (hide) p.style.setProperty('display', 'none', 'important');
     else p.style.removeProperty('display');
@@ -659,19 +708,39 @@
   }
 
   function syncHotkeyUI() {
-    var label = formatHotkey(UI.hotkey);
+    var hk = UI.hotkey;
+    var label = formatHotkey(hk);
     var btn = document.querySelector('#tio-gemini-panel [data-hotkey-btn]');
     if (btn) {
-      btn.textContent = UI.recordingHotkey ? 'Nhấn tổ hợp phím…' : label;
+      btn.textContent = UI.recordingHotkey ? 'Nhấn phím… (Esc huỷ)' : label;
       btn.classList.toggle('is-recording', UI.recordingHotkey);
     }
     var chip = document.querySelector('#tio-gemini-panel [data-hotkey-chip]');
     if (chip) chip.textContent = label;
+    var cMod = document.querySelector('#tio-gemini-panel [data-hk-ctrl]');
+    var aMod = document.querySelector('#tio-gemini-panel [data-hk-alt]');
+    var sMod = document.querySelector('#tio-gemini-panel [data-hk-shift]');
+    var kSel = document.querySelector('#tio-gemini-panel [data-hk-code]');
+    if (cMod) cMod.checked = !!hk.ctrl;
+    if (aMod) aMod.checked = !!hk.alt;
+    if (sMod) sMod.checked = !!hk.shift;
+    if (kSel) {
+      var exists = Array.from(kSel.options).some(function (o) { return o.value === hk.code; });
+      if (!exists) {
+        var opt = document.createElement('option');
+        opt.value = hk.code;
+        opt.textContent = prettyCode(hk.code);
+        kSel.appendChild(opt);
+      }
+      kSel.value = hk.code;
+    }
   }
 
   function syncStreamproofUI() {
     var chk = document.querySelector('#tio-gemini-panel [data-streamproof]');
     if (chk) chk.checked = UI.streamproof;
+    var nm = document.querySelector('#tio-gemini-panel [data-print-nomargin]');
+    if (nm) nm.checked = UI.printNoMargin;
     var badge = document.querySelector('#tio-gemini-panel [data-sp-badge]');
     if (badge) badge.style.display = UI.streamproof ? '' : 'none';
   }
@@ -742,7 +811,9 @@
     UI.printing = true;
     syncPanelVisibility();
     if (typeof UI.activeLog === 'function') {
-      UI.activeLog('· Mở hộp thoại in PDF (đã ẩn menu). Chọn "Lưu dưới dạng PDF" và tắt Đầu trang & chân trang.');
+      UI.activeLog(UI.printNoMargin
+        ? '· Mở hộp thoại in PDF (đã ẩn menu & viền lề @page margin: 0).'
+        : '· Mở hộp thoại in PDF (đã ẩn menu; viền ngày giờ/URL theo cài đặt Headers & footers của trình duyệt).');
     }
     setTimeout(function () {
       try { W.print(); } catch (e) {
