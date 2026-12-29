@@ -248,7 +248,10 @@
   var S = { busy: false, timer: null, hooked: false };
 
   /* ===== Trạng thái giao diện dùng chung (sống sót qua swap) ===== */
-  var DEFAULT_HOTKEY = { ctrl: false, alt: true, shift: true, meta: false, code: 'KeyH' };
+  var DEFAULT_HOTKEY = { ctrl: true, alt: false, shift: true, meta: false, code: 'KeyH' };
+  var HOTKEY_STORAGE_KEY = 'tio_hotkey_v2';
+  var STANDALONE_KEY_RE = /^(?:F(?:[1-9]|1[0-2])|Insert|Pause|ScrollLock|Backquote|Home|End|PageUp|PageDown|Numpad[0-9]|Numpad(?:Add|Subtract|Multiply|Divide))$/;
+  var MOD_ONLY_RE = /^(?:Control|Shift|Alt|Meta|OS)(?:Left|Right)?$/;
 
   function normalizeHotkey(obj) {
     if (!obj || typeof obj !== 'object' || typeof obj.code !== 'string' || !obj.code) {
@@ -261,22 +264,29 @@
       meta: !!obj.meta,
       code: obj.code
     };
-    var isFn = /^F([1-9]|1[0-2])$/.test(hk.code);
-    if (!isFn && !hk.ctrl && !hk.alt && !hk.shift && !hk.meta) {
+    var hasMod = hk.ctrl || hk.alt || hk.shift || hk.meta;
+    if (!STANDALONE_KEY_RE.test(hk.code) && !hasMod) {
       return Object.assign({}, DEFAULT_HOTKEY);
     }
     return hk;
   }
 
   function loadHotkey() {
-    var raw = lsGet('tio_hotkey', '');
+    var raw = lsGet(HOTKEY_STORAGE_KEY, '');
     if (!raw) return Object.assign({}, DEFAULT_HOTKEY);
     try { return normalizeHotkey(JSON.parse(raw)); } catch (e) { return Object.assign({}, DEFAULT_HOTKEY); }
   }
 
+  function setHotkeyMsg(text, tone) {
+    var el = document.querySelector('#tio-gemini-panel [data-hotkey-msg]');
+    if (!el) return;
+    el.textContent = text || '';
+    el.dataset.tone = tone || '';
+  }
+
   function saveHotkey(hk) {
     UI.hotkey = normalizeHotkey(hk);
-    lsSet('tio_hotkey', JSON.stringify(UI.hotkey));
+    lsSet(HOTKEY_STORAGE_KEY, JSON.stringify(UI.hotkey));
     syncHotkeyUI();
   }
 
@@ -284,12 +294,36 @@
     if (!code) return '?';
     if (code.indexOf('Key') === 0) return code.slice(3);
     if (code.indexOf('Digit') === 0) return code.slice(5);
+    if (code.indexOf('Numpad') === 0) return 'Num' + code.slice(6);
     var map = {
       Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
       Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/',
-      Space: 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→'
+      Space: 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
+      Insert: 'Ins', Pause: 'Pause', ScrollLock: 'ScrLk', Home: 'Home', End: 'End',
+      PageUp: 'PgUp', PageDown: 'PgDn'
     };
     return map[code] || code;
+  }
+
+  function keyToFallbackCode(key) {
+    if (!key || typeof key !== 'string') return '';
+    if (/^[a-z]$/i.test(key)) return 'Key' + key.toUpperCase();
+    if (/^[0-9]$/.test(key)) return 'Digit' + key;
+    if (/^F([1-9]|1[0-2])$/i.test(key)) return key.toUpperCase();
+    var map = {
+      '`': 'Backquote', '~': 'Backquote', '-': 'Minus', '_': 'Minus', '=': 'Equal', '+': 'Equal',
+      '[': 'BracketLeft', ']': 'BracketRight', '\\': 'Backslash', ';': 'Semicolon', "'": 'Quote',
+      ',': 'Comma', '.': 'Period', '/': 'Slash', ' ': 'Space',
+      Insert: 'Insert', Pause: 'Pause', ScrollLock: 'ScrollLock',
+      Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown',
+      ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight'
+    };
+    return map[key] || '';
+  }
+
+  function eventCodeOf(e) {
+    if (e && e.code && e.code !== 'Unidentified') return e.code;
+    return keyToFallbackCode(e && e.key);
   }
 
   function formatHotkey(hk) {
@@ -303,8 +337,9 @@
   }
 
   function matchHotkey(e, hk) {
-    return !!hk &&
-      e.code === hk.code &&
+    if (!hk) return false;
+    var code = eventCodeOf(e);
+    return code === hk.code &&
       !!e.ctrlKey === !!hk.ctrl &&
       !!e.altKey === !!hk.alt &&
       !!e.shiftKey === !!hk.shift &&
@@ -327,9 +362,11 @@
 
   var UI = {
     hidden: ssGet('tio_panel_hidden') === '1',
+    activeTab: ssGet('tio_active_tab') || 'main',
     hotkey: loadHotkey(),
     recordingHotkey: false,
     streamproof: lsGet('tio_streamproof', '0') === '1',
+    printNoMargin: lsGet('tio_print_nomargin', '0') === '1',
     printing: false,
     spBlur: false,
     spHiddenTab: false,
@@ -341,13 +378,27 @@
     activeLog: null
   };
 
+  function printStyleCss() {
+    var css = '@media print { #tio-gemini-panel, [data-tio-ui] { display: none !important; visibility: hidden !important; opacity: 0 !important; } }';
+    if (UI.printNoMargin) {
+      css += ' @page { margin: 0 !important; }';
+    }
+    return css;
+  }
+
   function ensurePrintStyle() {
     var root = document.head || document.documentElement;
-    if (!root || document.getElementById('tio-print-hide')) return;
-    var st = document.createElement('style');
-    st.id = 'tio-print-hide';
-    st.textContent = '@media print { #tio-gemini-panel, [data-tio-ui] { display: none !important; visibility: hidden !important; opacity: 0 !important; } }';
-    root.appendChild(st);
+    if (!root) return;
+    var st = document.getElementById('tio-print-hide');
+    var css = printStyleCss();
+    if (!st) {
+      st = document.createElement('style');
+      st.id = 'tio-print-hide';
+      st.textContent = css;
+      root.appendChild(st);
+    } else if (st.textContent !== css) {
+      st.textContent = css;
+    }
   }
 
   function ensurePanelStyle() {
