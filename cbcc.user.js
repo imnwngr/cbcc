@@ -676,6 +676,12 @@
 			for (const el of toReveal) {
 				unhideAncestors(el);
 				el.style.setProperty('display', 'block', 'important');
+                el.style.setProperty('position', 'static', 'important');
+                el.style.setProperty('height', 'auto', 'important');
+                el.style.setProperty('padding', '20px 0', 'important');
+                el.style.setProperty('background', '#fff', 'important');
+                el.style.setProperty('margin', '16px auto', 'important');
+                el.style.setProperty('z-index', '5', 'important');
 				el.dataset.tioRevealed = '1';
 				all('.problems-wrapper', el).forEach(p => { p.dataset.tioRevealed = '1'; });
 			}
