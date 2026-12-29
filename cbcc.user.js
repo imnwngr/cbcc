@@ -2,7 +2,7 @@
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
 // @version      4.3
-// @description  Gộp 2 script: vượt cổng phòng chờ + panel tự giải QTI (Xem đáp án → chọn đáp án đúng → Gửi → Trang sau) + Gemini + mở câu hỏi ẩn + in/lưu chứng chỉ PDF không dính menu. v4.3: chuyển giao diện sang 3 tab chống cắt nội dung (sửa lỗi flex-shrink), sửa triệt để phím tắt (đổi mặc định Ctrl+Shift+H, bind đa tầng document/window/W sau swap, thêm chọn tay dự phòng), thêm tuỳ chọn ẩn viền ngày giờ/URL khi in (@page margin:0).
+// @description  CBCC — Tio Quiz QTI/Gemini và chứng chỉ PDF.
 // @match        https://cbcc.binhdanhocvuso.gov.vn/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
@@ -248,110 +248,6 @@
   var S = { busy: false, timer: null, hooked: false };
 
   /* ===== Trạng thái giao diện dùng chung (sống sót qua swap) ===== */
-  var DEFAULT_HOTKEY = { ctrl: true, alt: false, shift: true, meta: false, code: 'KeyH' };
-  var HOTKEY_STORAGE_KEY = 'tio_hotkey_v2';
-  var STANDALONE_KEY_RE = /^(?:F(?:[1-9]|1[0-2])|Insert|Pause|ScrollLock|Backquote|Home|End|PageUp|PageDown|Numpad[0-9]|Numpad(?:Add|Subtract|Multiply|Divide))$/;
-  var MOD_ONLY_RE = /^(?:Control|Shift|Alt|Meta|OS)(?:Left|Right)?$/;
-
-  function normalizeHotkey(obj) {
-    if (!obj || typeof obj !== 'object' || typeof obj.code !== 'string' || !obj.code) {
-      return Object.assign({}, DEFAULT_HOTKEY);
-    }
-    var hk = {
-      ctrl: !!obj.ctrl,
-      alt: !!obj.alt,
-      shift: !!obj.shift,
-      meta: !!obj.meta,
-      code: obj.code
-    };
-    var hasMod = hk.ctrl || hk.alt || hk.shift || hk.meta;
-    if (!STANDALONE_KEY_RE.test(hk.code) && !hasMod) {
-      return Object.assign({}, DEFAULT_HOTKEY);
-    }
-    return hk;
-  }
-
-  function loadHotkey() {
-    var raw = lsGet(HOTKEY_STORAGE_KEY, '');
-    if (!raw) return Object.assign({}, DEFAULT_HOTKEY);
-    try { return normalizeHotkey(JSON.parse(raw)); } catch (e) { return Object.assign({}, DEFAULT_HOTKEY); }
-  }
-
-  function setHotkeyMsg(text, tone) {
-    var el = document.querySelector('#tio-gemini-panel [data-hotkey-msg]');
-    if (!el) return;
-    el.textContent = text || '';
-    el.dataset.tone = tone || '';
-  }
-
-  function saveHotkey(hk) {
-    UI.hotkey = normalizeHotkey(hk);
-    lsSet(HOTKEY_STORAGE_KEY, JSON.stringify(UI.hotkey));
-    syncHotkeyUI();
-  }
-
-  function prettyCode(code) {
-    if (!code) return '?';
-    if (code.indexOf('Key') === 0) return code.slice(3);
-    if (code.indexOf('Digit') === 0) return code.slice(5);
-    if (code.indexOf('Numpad') === 0) return 'Num' + code.slice(6);
-    var map = {
-      Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
-      Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/',
-      Space: 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
-      Insert: 'Ins', Pause: 'Pause', ScrollLock: 'ScrLk', Home: 'Home', End: 'End',
-      PageUp: 'PgUp', PageDown: 'PgDn'
-    };
-    return map[code] || code;
-  }
-
-  function keyToFallbackCode(key) {
-    if (!key || typeof key !== 'string') return '';
-    if (/^[a-z]$/i.test(key)) return 'Key' + key.toUpperCase();
-    if (/^[0-9]$/.test(key)) return 'Digit' + key;
-    if (/^F([1-9]|1[0-2])$/i.test(key)) return key.toUpperCase();
-    var map = {
-      '`': 'Backquote', '~': 'Backquote', '-': 'Minus', '_': 'Minus', '=': 'Equal', '+': 'Equal',
-      '[': 'BracketLeft', ']': 'BracketRight', '\\': 'Backslash', ';': 'Semicolon', "'": 'Quote',
-      ',': 'Comma', '.': 'Period', '/': 'Slash', ' ': 'Space',
-      Insert: 'Insert', Pause: 'Pause', ScrollLock: 'ScrollLock',
-      Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown',
-      ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight'
-    };
-    return map[key] || '';
-  }
-
-  function eventCodeOf(e) {
-    if (e && e.code && e.code !== 'Unidentified') return e.code;
-    return keyToFallbackCode(e && e.key);
-  }
-
-  function formatHotkey(hk) {
-    var parts = [];
-    if (hk.ctrl) parts.push('Ctrl');
-    if (hk.alt) parts.push('Alt');
-    if (hk.shift) parts.push('Shift');
-    if (hk.meta) parts.push('Meta');
-    parts.push(prettyCode(hk.code));
-    return parts.join(' + ');
-  }
-
-  function matchHotkey(e, hk) {
-    if (!hk) return false;
-    var code = eventCodeOf(e);
-    return code === hk.code &&
-      !!e.ctrlKey === !!hk.ctrl &&
-      !!e.altKey === !!hk.alt &&
-      !!e.shiftKey === !!hk.shift &&
-      !!e.metaKey === !!hk.meta;
-  }
-
-  function isEditableTarget(el) {
-    if (!el || el.nodeType !== 1) return false;
-    var tag = el.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
-  }
-
   function isScreenshotKey(e) {
     if (e.code === 'PrintScreen' || e.key === 'PrintScreen') return true;
     var low = String(e.key || '').toLowerCase();
@@ -363,10 +259,7 @@
   var UI = {
     hidden: ssGet('tio_panel_hidden') === '1',
     activeTab: ssGet('tio_active_tab') || 'main',
-    hotkey: loadHotkey(),
-    recordingHotkey: false,
     streamproof: lsGet('tio_streamproof', '0') === '1',
-    printNoMargin: lsGet('tio_print_nomargin', '0') === '1',
     printing: false,
     spBlur: false,
     spHiddenTab: false,
@@ -380,9 +273,6 @@
 
   function printStyleCss() {
     var css = '@media print { #tio-gemini-panel, [data-tio-ui] { display: none !important; visibility: hidden !important; opacity: 0 !important; } }';
-    if (UI.printNoMargin) {
-      css += ' @page { margin: 0 !important; }';
-    }
     return css;
   }
 
@@ -559,36 +449,6 @@
       '  border-color: rgba(129, 140, 248, 0.48); color: #fff;',
       '}',
       '#tio-gemini-panel .tio-btn-cert:hover:not(:disabled) { background: linear-gradient(135deg, #1d4ed8, #4338ca); }',
-      '#tio-gemini-panel .tio-btn-hk {',
-      '  font: 600 11.5px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
-      '  background: rgba(15, 23, 42, 0.92); border-color: rgba(148, 163, 184, 0.36); color: #f8fafc;',
-      '  padding: 5px 10px; min-width: 122px;',
-      '}',
-      '#tio-gemini-panel .tio-btn-hk.is-recording {',
-      '  border-color: #f59e0b; color: #fde68a; background: rgba(120, 53, 15, 0.55);',
-      '  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);',
-      '}',
-      '#tio-gemini-panel .tio-hk-manual {',
-      '  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;',
-      '  padding: 6px 8px; border-radius: 8px;',
-      '  background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(148, 163, 184, 0.14);',
-      '}',
-      '#tio-gemini-panel .tio-hk-mod {',
-      '  display: inline-flex; align-items: center; gap: 4px; margin: 0;',
-      '  font-size: 11px; color: #cbd5e1; cursor: pointer; user-select: none;',
-      '}',
-      '#tio-gemini-panel .tio-hk-mod input { width: auto; height: auto; margin: 0; accent-color: #3b82f6; }',
-      '#tio-gemini-panel .tio-select {',
-      '  appearance: auto; -webkit-appearance: menulist;',
-      '  margin: 0; padding: 3px 5px; width: 72px; min-height: 0;',
-      '  border-radius: 6px; border: 1px solid rgba(100, 116, 139, 0.55);',
-      '  background: rgba(2, 6, 23, 0.85); color: #f8fafc;',
-      '  font: 600 11px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
-      '}',
-      '#tio-gemini-panel .tio-hk-msg { margin: 0; font-size: 11px; line-height: 1.3; color: #94a3b8; }',
-      '#tio-gemini-panel .tio-hk-msg:empty { display: none; }',
-      '#tio-gemini-panel .tio-hk-msg[data-tone="ok"] { color: #6ee7b7; }',
-      '#tio-gemini-panel .tio-hk-msg[data-tone="warn"] { color: #fde68a; }',
       '#tio-gemini-panel .tio-lbl {',
       '  display: flex; align-items: center; justify-content: space-between; gap: 8px;',
       '  margin: 0; font: 500 12.5px/1.35 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;',
@@ -690,7 +550,7 @@
   function syncPanelVisibility() {
     var p = document.getElementById('tio-gemini-panel');
     if (!p) return;
-    var spActive = UI.streamproof && !UI.recordingHotkey && (UI.spBlur || UI.spHiddenTab || UI.spShot || UI.spCaptureCount > 0);
+    var spActive = UI.streamproof && (UI.spBlur || UI.spHiddenTab || UI.spShot || UI.spCaptureCount > 0);
     var hide = UI.hidden || UI.printing || spActive;
     if (hide) p.style.setProperty('display', 'none', 'important');
     else p.style.removeProperty('display');
@@ -698,7 +558,7 @@
 
   function setPanelHidden(h) {
     UI.hidden = !!h;
-    if (!UI.hidden) UI.printing = false; // mở bằng phím tắt luôn thoát trạng thái in nếu bị kẹt
+    if (!UI.hidden) UI.printing = false;
     ssSet('tio_panel_hidden', UI.hidden ? '1' : '0');
     syncPanelVisibility();
   }
@@ -707,40 +567,9 @@
     setPanelHidden(!UI.hidden);
   }
 
-  function syncHotkeyUI() {
-    var hk = UI.hotkey;
-    var label = formatHotkey(hk);
-    var btn = document.querySelector('#tio-gemini-panel [data-hotkey-btn]');
-    if (btn) {
-      btn.textContent = UI.recordingHotkey ? 'Nhấn phím… (Esc huỷ)' : label;
-      btn.classList.toggle('is-recording', UI.recordingHotkey);
-    }
-    var chip = document.querySelector('#tio-gemini-panel [data-hotkey-chip]');
-    if (chip) chip.textContent = label;
-    var cMod = document.querySelector('#tio-gemini-panel [data-hk-ctrl]');
-    var aMod = document.querySelector('#tio-gemini-panel [data-hk-alt]');
-    var sMod = document.querySelector('#tio-gemini-panel [data-hk-shift]');
-    var kSel = document.querySelector('#tio-gemini-panel [data-hk-code]');
-    if (cMod) cMod.checked = !!hk.ctrl;
-    if (aMod) aMod.checked = !!hk.alt;
-    if (sMod) sMod.checked = !!hk.shift;
-    if (kSel) {
-      var exists = Array.from(kSel.options).some(function (o) { return o.value === hk.code; });
-      if (!exists) {
-        var opt = document.createElement('option');
-        opt.value = hk.code;
-        opt.textContent = prettyCode(hk.code);
-        kSel.appendChild(opt);
-      }
-      kSel.value = hk.code;
-    }
-  }
-
   function syncStreamproofUI() {
     var chk = document.querySelector('#tio-gemini-panel [data-streamproof]');
     if (chk) chk.checked = UI.streamproof;
-    var nm = document.querySelector('#tio-gemini-panel [data-print-nomargin]');
-    if (nm) nm.checked = UI.printNoMargin;
     var badge = document.querySelector('#tio-gemini-panel [data-sp-badge]');
     if (badge) badge.style.display = UI.streamproof ? '' : 'none';
   }
@@ -761,7 +590,7 @@
   }
 
   function cloakForScreenshot(ms) {
-    if (!UI.streamproof || UI.recordingHotkey) return;
+    if (!UI.streamproof) return;
     UI.spShot = true;
     syncPanelVisibility();
     if (UI.spShotTimer) clearTimeout(UI.spShotTimer);
@@ -811,9 +640,7 @@
     UI.printing = true;
     syncPanelVisibility();
     if (typeof UI.activeLog === 'function') {
-      UI.activeLog(UI.printNoMargin
-        ? '· Mở hộp thoại in PDF (đã ẩn menu & viền lề @page margin: 0).'
-        : '· Mở hộp thoại in PDF (đã ẩn menu; viền ngày giờ/URL theo cài đặt Headers & footers của trình duyệt).');
+      UI.activeLog('· Mở hộp thoại in PDF.');
     }
     setTimeout(function () {
       try { W.print(); } catch (e) {
@@ -837,51 +664,10 @@
       _lastKeyEvent = e;
     }
 
-    var code = eventCodeOf(e);
-
-    if (isKeyDown && UI.recordingHotkey) {
-      if (MOD_ONLY_RE.test(code)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
-      if (code === 'Escape' || e.key === 'Escape') {
-        UI.recordingHotkey = false;
-        syncHotkeyUI();
-        setHotkeyMsg('Đã huỷ đổi phím tắt.', '');
-        return;
-      }
-      if (!code) {
-        setHotkeyMsg('Không nhận diện được phím này, thử chọn thủ công bên dưới.', 'warn');
-        return;
-      }
-      var hasMod = !!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey);
-      var isStandalone = STANDALONE_KEY_RE.test(code);
-      if (!isStandalone && !hasMod) {
-        setHotkeyMsg('Cần kèm Ctrl/Alt/Shift hoặc dùng F1–F12 / Ins / Pause / `.', 'warn');
-        return;
-      }
-      UI.recordingHotkey = false;
-      saveHotkey({ ctrl: !!e.ctrlKey, alt: !!e.altKey, shift: !!e.shiftKey, meta: !!e.metaKey, code: code });
-      var msg = 'Đã lưu phím tắt: ' + formatHotkey(UI.hotkey);
-      setHotkeyMsg(msg, 'ok');
-      if (typeof UI.activeLog === 'function') UI.activeLog('· ' + msg);
-      return;
-    }
-
     if (UI.streamproof && isScreenshotKey(e)) {
       cloakForScreenshot(1800);
     }
 
-    if (!isKeyDown || e.repeat) return;
-    if (matchHotkey(e, UI.hotkey)) {
-      var isStd = STANDALONE_KEY_RE.test(UI.hotkey.code || '');
-      var hasHardMod = !!(UI.hotkey.ctrl || UI.hotkey.alt || UI.hotkey.meta);
-      if (isEditableTarget(e.target) && !isStd && !hasHardMod) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
-      togglePanel();
-    }
   }
 
   function installDocKeyListeners() {
@@ -917,7 +703,7 @@
     UI.listenersInstalled = true;
 
     W.addEventListener('blur', function () {
-      if (!UI.streamproof || UI.recordingHotkey) return;
+      if (!UI.streamproof) return;
       UI.spBlur = true;
       syncPanelVisibility();
     }, true);
@@ -1174,7 +960,6 @@
   W.__tioShowMenu = function () { setPanelHidden(false); };
   W.__tioHideMenu = function () { setPanelHidden(true); };
   W.__tioPrintCert = printCertificate;
-  W.__tioResetHotkey = function () { UI.recordingHotkey = false; saveHotkey(DEFAULT_HOTKEY); };
 
   function boot() {
     ensureStyles();
@@ -2226,7 +2011,6 @@
         '</div>' +
         '<div class="tio-badges">' +
           '<span class="tio-chip tio-chip-sp" data-sp-badge title="Streamproof đang bật" style="display:none">SP</span>' +
-          '<span class="tio-chip" data-hotkey-chip title="Phím tắt ẩn/hiện menu"></span>' +
         '</div>' +
       '</div>' +
       '<div class="tio-tabs" role="tablist">' +
@@ -2277,25 +2061,8 @@
         '</div>' +
         '<div class="tio-pane" data-pane="settings">' +
           '<div class="tio-card">' +
-            '<div class="tio-card-title">Hiển thị &amp; Phím tắt</div>' +
-            '<div class="tio-row">' +
-              '<span style="font-size:12.5px;color:#e2e8f0;font-weight:500">Phím tắt ẩn/hiện</span>' +
-              '<div class="tio-flex" style="flex-wrap:nowrap">' +
-                '<button type="button" class="tio-btn tio-btn-hk" data-hotkey-btn title="Bấm rồi nhấn tổ hợp phím mới"></button>' +
-                '<button type="button" class="tio-btn tio-btn-sm" data-hotkey-reset title="Đặt lại mặc định (Ctrl + Shift + H)">↺</button>' +
-              '</div>' +
-            '</div>' +
-            '<div class="tio-hk-manual">' +
-              '<label class="tio-hk-mod"><input type="checkbox" data-hk-ctrl>Ctrl</label>' +
-              '<label class="tio-hk-mod"><input type="checkbox" data-hk-alt>Alt</label>' +
-              '<label class="tio-hk-mod"><input type="checkbox" data-hk-shift>Shift</label>' +
-              '<select class="tio-select" data-hk-code aria-label="Chọn phím"><option value="KeyH">H</option><option value="KeyQ">Q</option><option value="KeyX">X</option><option value="KeyZ">Z</option><option value="KeyB">B</option><option value="KeyK">K</option><option value="KeyM">M</option><option value="KeyJ">J</option><option value="KeyG">G</option><option value="KeyY">Y</option><option value="KeyU">U</option><option value="KeyO">O</option><option value="KeyE">E</option><option value="KeyL">L</option><option value="KeyA">A</option><option value="KeyC">C</option><option value="KeyD">D</option><option value="KeyF">F</option><option value="KeyI">I</option><option value="KeyN">N</option><option value="KeyP">P</option><option value="KeyR">R</option><option value="KeyS">S</option><option value="KeyT">T</option><option value="KeyV">V</option><option value="KeyW">W</option><option value="Backquote">`</option><option value="Insert">Ins</option><option value="Pause">Pause</option><option value="F2">F2</option><option value="F4">F4</option><option value="F6">F6</option><option value="F7">F7</option><option value="F8">F8</option><option value="F9">F9</option><option value="F10">F10</option><option value="F12">F12</option><option value="BracketLeft">[</option><option value="BracketRight">]</option><option value="Slash">/</option><option value="Backslash">\\</option><option value="Space">Space</option><option value="Digit1">1</option><option value="Digit2">2</option><option value="Digit3">3</option><option value="Digit4">4</option><option value="Digit5">5</option><option value="Digit6">6</option><option value="Digit7">7</option><option value="Digit8">8</option><option value="Digit9">9</option><option value="Digit0">0</option></select>' +
-              '<button type="button" class="tio-btn tio-btn-sm" data-hotkey-save style="margin-left:auto">Áp dụng</button>' +
-            '</div>' +
-            '<p class="tio-hk-msg" data-hotkey-msg></p>' +
+            '<div class="tio-card-title">Hiển thị</div>' +
             '<label class="tio-lbl"><span>Chế độ Streamproof</span><span class="tio-switch tio-switch-cyan"><input data-streamproof type="checkbox"><span class="tio-slider"></span></span></label>' +
-            '<label class="tio-lbl"><span>Ẩn viền ngày giờ/URL khi in</span><span class="tio-switch"><input data-print-nomargin type="checkbox"><span class="tio-slider"></span></span></label>' +
-            '<p class="tio-hint">Bật "Ẩn viền..." để thêm @page { margin: 0 } bỏ 2 dải trắng ngày giờ &amp; URL lúc Ctrl+P.</p>' +
           '</div>' +
           '<div class="tio-card">' +
             '<div class="tio-card-title">Gemini (không bắt buộc)</div>' +
@@ -2319,7 +2086,6 @@
     setActiveTab(UI.activeTab);
     syncPanelVisibility();
     syncGateUI();
-    syncHotkeyUI();
     syncStreamproofUI();
 
     const logLines = [];
@@ -2389,52 +2155,9 @@
     all('[data-tab]', panel).forEach(btn => {
       btn.onclick = () => setActiveTab(btn.getAttribute('data-tab'));
     });
-    get('[data-hotkey-btn]').onclick = e => {
-      e.preventDefault();
-      e.stopPropagation();
-      installDocKeyListeners();
-      UI.recordingHotkey = !UI.recordingHotkey;
-      UI.spBlur = false;
-      syncHotkeyUI();
-      syncPanelVisibility();
-      if (UI.recordingHotkey) {
-        setHotkeyMsg('Đang chờ phím… nhấn tổ hợp mới (hoặc Esc để huỷ).', 'warn');
-        log('· Nhấn tổ hợp phím mới (Esc để huỷ)…');
-      } else {
-        setHotkeyMsg('', '');
-      }
-    };
-    get('[data-hotkey-save]').onclick = () => {
-      var ctrl = !!get('[data-hk-ctrl]').checked;
-      var alt = !!get('[data-hk-alt]').checked;
-      var shift = !!get('[data-hk-shift]').checked;
-      var code = get('[data-hk-code]').value;
-      if (!STANDALONE_KEY_RE.test(code) && !ctrl && !alt && !shift) {
-        setHotkeyMsg('Chọn ít nhất 1 phím Ctrl/Alt/Shift hoặc dùng F2–F12 / Ins / Pause / `.', 'warn');
-        return;
-      }
-      UI.recordingHotkey = false;
-      saveHotkey({ ctrl, alt, shift, meta: false, code });
-      var msg = 'Đã lưu phím tắt: ' + formatHotkey(UI.hotkey);
-      setHotkeyMsg(msg, 'ok');
-      log('· ' + msg);
-    };
-    get('[data-hotkey-reset]').onclick = () => {
-      UI.recordingHotkey = false;
-      saveHotkey(DEFAULT_HOTKEY);
-      var msg = 'Đã đặt lại mặc định: ' + formatHotkey(UI.hotkey);
-      setHotkeyMsg(msg, 'ok');
-      log('· ' + msg);
-    };
     get('[data-streamproof]').onchange = e => {
       setStreamproof(!!e.target.checked);
       log('· Streamproof: ' + (UI.streamproof ? 'BẬT (tự ẩn khi mất focus / PrintScreen / in PDF)' : 'TẮT'));
-    };
-    get('[data-print-nomargin]').onchange = e => {
-      UI.printNoMargin = !!e.target.checked;
-      lsSet('tio_print_nomargin', UI.printNoMargin ? '1' : '0');
-      ensurePrintStyle();
-      log('· Ẩn viền ngày giờ/URL khi in: ' + (UI.printNoMargin ? 'BẬT (@page margin: 0)' : 'TẮT (theo trình duyệt)'));
     };
 
     /* ---- bảng đáp án tự nhập (theo mã câu) ---- */
@@ -2740,7 +2463,6 @@
       destroy() {
         GEN++;
         QTI.auto = false;
-        UI.recordingHotkey = false;
         if (UI.activeLog === log) UI.activeLog = null;
         try { controller?.abort(); } catch (e) {}
         try { watchMO && watchMO.disconnect(); } catch (e) {}
