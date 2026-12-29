@@ -536,7 +536,7 @@
       watchHidden: true,      // tự mở tiếp khi video chèn thêm câu hỏi ẩn
       batchSize: 8,           // số câu gửi Gemini mỗi lượt
       skipEmptyPages: true,
-      nextDelay: 120,
+      nextDelay: 40,
       threads: Math.max(1, Math.min(96, parseInt(lsGet('tio_threads', '2'), 10) || 2))
     };
     /* ============================================== */
@@ -622,53 +622,69 @@
       '.in-video-quiz-block'
     ].join(',');
 
-    function unhideAncestors(el) {
-      let cur = el.parentElement;
-      let depth = 0;
-      while (cur && cur !== document.body && depth < 12) {
-        const cs = getComputedStyle(cur);
-        if (cs.display === 'none') cur.style.setProperty('display', 'block', 'important');
-        if (cs.visibility === 'hidden') cur.style.setProperty('visibility', 'visible', 'important');
-        if (parseFloat(cs.opacity) === 0) cur.style.setProperty('opacity', '1', 'important');
-        const rect = cur.getBoundingClientRect();
-        if ((cs.overflow === 'hidden' || cs.overflowY === 'hidden') && rect.height < 2) {
-          cur.style.setProperty('overflow', 'visible', 'important');
-          cur.style.setProperty('height', 'auto', 'important');
-        }
-        if (cur.classList && (cur.classList.contains('video-player') || cur.classList.contains('video'))) break;
-        cur = cur.parentElement;
-        depth++;
-      }
-    }
+		function unhideAncestors(el) {
+			const patches = [];
+			let cur = el.parentElement;
+			let depth = 0;
+			while (cur && cur !== document.body && depth < 12) {
+				const cs = getComputedStyle(cur);
+				const p = { el: cur, d: false, v: false, o: false, ov: false };
+				if (cs.display === 'none') p.d = true;
+				if (cs.visibility === 'hidden') p.v = true;
+				if (parseFloat(cs.opacity) === 0) p.o = true;
+				if ((cs.overflow === 'hidden' || cs.overflowY === 'hidden') && cur.getBoundingClientRect().height < 2) {
+					p.ov = true;
+				}
+				if (p.d || p.v || p.o || p.ov) patches.push(p);
+				if (cur.classList && (cur.classList.contains('video-player') || cur.classList.contains('video'))) break;
+				cur = cur.parentElement;
+				depth++;
+			}
+			for (const p of patches) {
+				const st = p.el.style;
+				if (p.d) st.setProperty('display', 'block', 'important');
+				if (p.v) st.setProperty('visibility', 'visible', 'important');
+				if (p.o) st.setProperty('opacity', '1', 'important');
+				if (p.ov) {
+					st.setProperty('overflow', 'visible', 'important');
+					st.setProperty('height', 'auto', 'important');
+				}
+			}
+		}
 
-    function expandHiddenQuestions(opts = {}) {
-      if (!CFG.expandVideo && !opts.force) return 0;
-      let shown = 0;
-      const seen = new Set();
-      for (const el of all(HIDDEN_SEL)) {
-        if (seen.has(el)) continue;
-        seen.add(el);
-        const rect = el.getBoundingClientRect();
-        const hidden = el.offsetParent === null || !el.getClientRects().length || rect.height < 2;
-        if (!hidden) continue;
-        if (el.matches('.in-video-quiz-block')) continue;
-        unhideAncestors(el);
-        el.style.setProperty('display', 'block', 'important');
-        el.style.setProperty('position', 'static', 'important');
-        el.style.setProperty('height', 'auto', 'important');
-        el.style.setProperty('padding', '20px 0', 'important');
-        el.style.setProperty('background', '#fff', 'important');
-        el.style.setProperty('margin', '16px auto', 'important');
-        el.style.setProperty('z-index', '5', 'important');
-        el.dataset.tioRevealed = '1';
-        all('.problems-wrapper', el).forEach(p => { p.dataset.tioRevealed = '1'; });
-        shown++;
-      }
-      if (shown && (opts.pauseVideo ?? CFG.pauseVideo)) {
-        all('video').forEach(v => { try { v.pause(); } catch (e) {} });
-      }
-      return shown;
-    }
+
+		function expandHiddenQuestions(opts = {}) {
+			if (!CFG.expandVideo && !opts.force) return 0;
+			const nodes = all(HIDDEN_SEL);
+			if (!nodes.length) return 0;
+
+			const toReveal = [];
+			const seen = new Set();
+			for (const el of nodes) {
+				if (seen.has(el)) continue;
+				seen.add(el);
+				if (el.matches('.in-video-quiz-block')) continue;
+				const isHidden =
+					el.offsetParent === null ||
+					!el.getClientRects().length ||
+					el.getBoundingClientRect().height < 2;
+				if (!isHidden) continue;
+				toReveal.push(el);
+			}
+			if (!toReveal.length) return 0;
+
+			for (const el of toReveal) {
+				unhideAncestors(el);
+				el.style.setProperty('display', 'block', 'important');
+				el.dataset.tioRevealed = '1';
+				all('.problems-wrapper', el).forEach(p => { p.dataset.tioRevealed = '1'; });
+			}
+			if (opts.pauseVideo ?? CFG.pauseVideo) {
+				for (const v of all('video')) { try { v.pause(); } catch (e) {} }
+			}
+			return toReveal.length;
+		}
+
 
     function stampIndices() {
       all('.problems-wrapper').forEach((w, i) => {
