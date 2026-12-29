@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
-// @version      4.0
-// @description  Gộp 2 script: vượt cổng phòng chờ (lấy nội dung thật, thay tại chỗ, không F5) + panel tự giải QTI (Xem đáp án → chọn đáp án đúng → Gửi → Trang sau) + Gemini + mở câu hỏi ẩn. v4.0: gộp hook mạng trên unsafeWindow theo block hex, sửa retry/parseBank/bankForget/isScopeVisible/null guard, worker pool đa luồng, tối ưu chờ DOM & phản hồi nút Dừng.
+// @version      4.1
+// @description  Gộp 2 script: vượt cổng phòng chờ (lấy nội dung thật, thay tại chỗ, không F5) + panel tự giải QTI (Xem đáp án → chọn đáp án đúng → Gửi → Trang sau) + Gemini + mở câu hỏi ẩn. v4.1: gộp hook mạng trên unsafeWindow theo block hex, sửa retry/parseBank/bankForget/isScopeVisible/null guard, worker pool đa luồng, tối ưu chờ DOM & phản hồi nút Dừng.
 // @match        https://cbcc.binhdanhocvuso.gov.vn/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
@@ -1278,6 +1278,7 @@
         };
 
         log('· Đã chọn đáp án đúng, bấm Gửi');
+        const submitT0 = Date.now();
         try { sub.click(); } catch (e) {}
 
         let took = await waitFor(looksSubmitted, 600, 50, stopped);
@@ -1315,7 +1316,7 @@
         if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
         if (!done) return { ok: false, retryable: true, why: 'Đã bấm Gửi nhưng chưa thấy kết quả chấm (trang xử lý chậm hoặc nút Gửi chưa ăn)' };
 
-        const saved = await waitServerSaved(hex, 20000);
+        const saved = await waitServerSaved(hex, 20000, { since: submitT0 });
         if (!saved) log('· Server chưa kịp ghi (problem_check chưa về) — chờ thêm chút');
 
         bankForget(liveWrap(w) || w, gi);
