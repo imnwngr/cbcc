@@ -1,9 +1,11 @@
 // ==UserScript==
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
-// @version      4.3
+// @version      4.4
 // @description  CBCC — Tio Quiz QTI/Gemini và chứng chỉ PDF.
 // @match        https://cbcc.binhdanhocvuso.gov.vn/*
+// @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
+// @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
@@ -635,20 +637,108 @@
     } catch (e) {}
   }
 
-  function printCertificate() {
-    ensurePrintStyle();
+  let downloadingCert = false;
+
+  function findCertificate() {
+    for (const selector of ['#certificate', '.certificate', '.certificate-container',
+      '.wrapper-certificate', '#certificate-wrapper', '.certificate-wrapper',
+      '.certificate-page', '.cert-container', '[data-certificate]']) {
+      const matches = Array.from(document.querySelectorAll(selector)).filter(el =>
+        el.offsetWidth >= 300 && el.offsetHeight >= 180 && !el.closest('#tio-gemini-panel'));
+      if (matches.length === 1) return matches[0];
+    }
+    return null;
+  }
+
+  // Chọn khung bằng chuột khi trang dùng mẫu khác.
+  function pickCertificate() {
+    return new Promise(resolve => {
+      const overlay = document.createElement('div');
+      overlay.setAttribute('data-tio-ui', '');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;cursor:crosshair';
+      const frame = document.createElement('div');
+      frame.style.cssText = 'position:fixed;outline:3px solid #2563eb;pointer-events:none;box-shadow:0 0 0 200vmax #0004';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.textContent = 'Bấm vào nền chứng chỉ để tải vùng viền xanh · Bấm đây để hủy';
+      cancel.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);background:#173562;color:white;padding:10px;border-radius:8px;cursor:pointer';
+      frame.hidden = true;
+      overlay.append(frame, cancel);
+      document.body.append(overlay);
+      const finish = el => { overlay.remove(); resolve(el); };
+      cancel.onclick = () => finish(null);
+      function target(e) {
+        overlay.style.pointerEvents = 'none';
+        let el = document.elementFromPoint(e.clientX, e.clientY);
+        overlay.style.pointerEvents = '';
+        while (el && el !== document.body && el !== document.documentElement) {
+          const box = el.getBoundingClientRect();
+          if (box.width >= 280 && box.height >= 170) return el;
+          el = el.parentElement;
+        }
+        return null;
+      }
+      overlay.onpointermove = e => {
+        const box = target(e)?.getBoundingClientRect();
+        frame.hidden = !box;
+        if (box) for (const key of ['left','top','width','height']) frame.style[key] = box[key] + 'px';
+      };
+      overlay.onclick = e => {
+        if (e.target !== overlay) return;
+        const el = target(e);
+        if (el) finish(el);
+      };
+    });
+  }
+
+  async function certificatePDF(el) {
+    await document.fonts?.ready;
+    const images = el.matches('img') ? [el] : Array.from(el.querySelectorAll('img'));
+    for (const img of images) {
+      if (!img.getClientRects().length || !img.currentSrc && !img.src) continue;
+      try { await img.decode(); }
+      catch { throw new Error('Ảnh trên chứng chỉ chưa tải được. Hãy tải lại trang.'); }
+    }
+    const { width, height } = el.getBoundingClientRect();
+    if (!width || !height) throw new Error('Không thấy vùng chứng chỉ.');
+    const canvas = await html2canvas(el, {
+      scale: Math.min(3, 4000 / Math.max(width, height)),
+      backgroundColor: '#ffffff', useCORS: true, logging: false,
+      ignoreElements: node => node.matches?.('#tio-gemini-panel, [data-tio-ui], .certificate-actions, .wrapper-action-bar, .no-print, button')
+    });
+    const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!png) throw new Error('Không tạo được ảnh chứng chỉ.');
+    const pdf = await PDFLib.PDFDocument.create();
+    const image = await pdf.embedPng(await png.arrayBuffer());
+    const factor = Math.min(841.89 / Math.max(width,height), 595.28 / Math.min(width,height));
+    const w = width * factor, h = height * factor;
+    pdf.addPage([w,h]).drawImage(image, { x:0, y:0, width:w, height:h });
+    return new Blob([await pdf.save()], { type:'application/pdf' });
+  }
+
+  async function downloadCertificate(manual = false) {
+    if (downloadingCert) return;
+    downloadingCert = true;
     UI.printing = true;
     syncPanelVisibility();
-    if (typeof UI.activeLog === 'function') {
-      UI.activeLog('· Mở hộp thoại in PDF.');
+    try {
+      const el = (!manual && findCertificate()) || await pickCertificate();
+      if (!el) return;
+      const blob = await certificatePDF(el);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'Chung-chi-CBCC-' + Date.now() + '.pdf';
+      document.body.append(link);
+      try { link.click(); }
+      finally { link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 60000); }
+      UI.activeLog?.('Đã gửi yêu cầu tải ' + link.download);
+    } catch (err) {
+      alert('Không thể tải chứng chỉ PDF. ' + err.message);
+    } finally {
+      UI.printing = false;
+      downloadingCert = false;
+      syncPanelVisibility();
     }
-    setTimeout(function () {
-      try { W.print(); } catch (e) {
-        try { window.print(); } catch (e2) {}
-        UI.printing = false;
-        syncPanelVisibility();
-      }
-    }, 80);
   }
 
   var _seenKeyEvents = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;
@@ -732,7 +822,7 @@
 
     if (typeof GM_registerMenuCommand === 'function') {
       try { GM_registerMenuCommand('Ẩn / Hiện Tio Quiz', togglePanel); } catch (e) {}
-      try { GM_registerMenuCommand('In / Lưu chứng chỉ (PDF)', printCertificate); } catch (e) {}
+      try { GM_registerMenuCommand('Tải chứng chỉ PDF', () => downloadCertificate()); GM_registerMenuCommand('Chọn vùng chứng chỉ để tải PDF', () => downloadCertificate(true)); } catch (e) {}
     }
   }
 
@@ -959,7 +1049,7 @@
   W.__tioToggleMenu = togglePanel;
   W.__tioShowMenu = function () { setPanelHidden(false); };
   W.__tioHideMenu = function () { setPanelHidden(true); };
-  W.__tioPrintCert = printCertificate;
+  W.__tioPrintCert = () => downloadCertificate();
 
   function boot() {
     ensureStyles();
@@ -2007,7 +2097,7 @@
       '<div class="tio-head">' +
         '<div class="tio-brand">' +
           '<span class="tio-title">Tio Quiz · QTI</span>' +
-          '<span class="tio-ver">v4.3</span>' +
+          '<span class="tio-ver">v4.4</span>' +
         '</div>' +
         '<div class="tio-badges">' +
           '<span class="tio-chip tio-chip-sp" data-sp-badge title="Streamproof đang bật" style="display:none">SP</span>' +
@@ -2027,7 +2117,7 @@
             '<button type="button" class="tio-btn" data-expand-now>Mở câu hỏi ẩn</button>' +
             '<button type="button" class="tio-btn" data-diag>Chẩn đoán</button>' +
           '</div>' +
-          '<button type="button" class="tio-btn tio-btn-cert" data-print-cert>📄 In / Lưu chứng chỉ (PDF)</button>' +
+          '<button type="button" class="tio-btn tio-btn-cert" data-print-cert title="Nếu cần chọn lại vùng, mở menu Tampermonkey">📄 Tải chứng chỉ PDF</button>' +
           '<div class="tio-card">' +
             '<div class="tio-card-title">Thiết lập nhanh</div>' +
             '<label class="tio-lbl"><span>Mở câu hỏi ẩn trong video</span><span class="tio-switch"><input data-expand type="checkbox" checked><span class="tio-slider"></span></span></label>' +
@@ -2149,7 +2239,7 @@
       const n = expandHiddenQuestions({ force: true, pauseVideo: CFG.pauseVideo });
       hiddenStatus(n ? 'Đã mở ' + n + ' khung câu hỏi ẩn.' : 'Không có khung câu hỏi ẩn nào chưa mở.');
     };
-    get('[data-print-cert]').onclick = printCertificate;
+    get('[data-print-cert]').onclick = () => downloadCertificate();
     get('[data-gate-toggle]').onclick = toggleGateAutoRetry;
     get('[data-gate-retry]').onclick = retryGateNow;
     all('[data-tab]', panel).forEach(btn => {
