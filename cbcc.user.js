@@ -236,11 +236,551 @@
   var GATE_CFG = {
     autoRetry: true,     // đang ở trang chờ thì tự thử lại
     retryEvery: 500,     // ms
-    timeout: 15000,      // ms
-    badge: true          // hiện cái nút nhỏ góc dưới
+    timeout: 15000       // ms
+  };
+
+  var GATE_STATE = {
+    text: 'Tio gate',
+    color: '#64748b'
   };
 
   var S = { busy: false, timer: null, hooked: false };
+
+  /* ===== Trạng thái giao diện dùng chung (sống sót qua swap) ===== */
+  var DEFAULT_HOTKEY = { ctrl: false, alt: true, shift: true, meta: false, code: 'KeyH' };
+
+  function normalizeHotkey(obj) {
+    if (!obj || typeof obj !== 'object' || typeof obj.code !== 'string' || !obj.code) {
+      return Object.assign({}, DEFAULT_HOTKEY);
+    }
+    var hk = {
+      ctrl: !!obj.ctrl,
+      alt: !!obj.alt,
+      shift: !!obj.shift,
+      meta: !!obj.meta,
+      code: obj.code
+    };
+    var isFn = /^F([1-9]|1[0-2])$/.test(hk.code);
+    if (!isFn && !hk.ctrl && !hk.alt && !hk.shift && !hk.meta) {
+      return Object.assign({}, DEFAULT_HOTKEY);
+    }
+    return hk;
+  }
+
+  function loadHotkey() {
+    var raw = lsGet('tio_hotkey', '');
+    if (!raw) return Object.assign({}, DEFAULT_HOTKEY);
+    try { return normalizeHotkey(JSON.parse(raw)); } catch (e) { return Object.assign({}, DEFAULT_HOTKEY); }
+  }
+
+  function saveHotkey(hk) {
+    UI.hotkey = normalizeHotkey(hk);
+    lsSet('tio_hotkey', JSON.stringify(UI.hotkey));
+    syncHotkeyUI();
+  }
+
+  function prettyCode(code) {
+    if (!code) return '?';
+    if (code.indexOf('Key') === 0) return code.slice(3);
+    if (code.indexOf('Digit') === 0) return code.slice(5);
+    var map = {
+      Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
+      Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/',
+      Space: 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→'
+    };
+    return map[code] || code;
+  }
+
+  function formatHotkey(hk) {
+    var parts = [];
+    if (hk.ctrl) parts.push('Ctrl');
+    if (hk.alt) parts.push('Alt');
+    if (hk.shift) parts.push('Shift');
+    if (hk.meta) parts.push('Meta');
+    parts.push(prettyCode(hk.code));
+    return parts.join(' + ');
+  }
+
+  function matchHotkey(e, hk) {
+    return !!hk &&
+      e.code === hk.code &&
+      !!e.ctrlKey === !!hk.ctrl &&
+      !!e.altKey === !!hk.alt &&
+      !!e.shiftKey === !!hk.shift &&
+      !!e.metaKey === !!hk.meta;
+  }
+
+  function isEditableTarget(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+  }
+
+  function isScreenshotKey(e) {
+    if (e.code === 'PrintScreen' || e.key === 'PrintScreen') return true;
+    var low = String(e.key || '').toLowerCase();
+    if (e.shiftKey && e.metaKey && (low === 's' || e.code === 'KeyS' || e.code === 'Digit3' || e.code === 'Digit4' || e.code === 'Digit5')) return true;
+    if (e.shiftKey && e.ctrlKey && e.code === 'KeyS') return true;
+    return false;
+  }
+
+  var UI = {
+    hidden: ssGet('tio_panel_hidden') === '1',
+    hotkey: loadHotkey(),
+    recordingHotkey: false,
+    streamproof: lsGet('tio_streamproof', '0') === '1',
+    printing: false,
+    spBlur: false,
+    spHiddenTab: false,
+    spShot: false,
+    spShotTimer: null,
+    spCaptureCount: 0,
+    listenersInstalled: false,
+    gdmHooked: false,
+    activeLog: null
+  };
+
+  function ensurePrintStyle() {
+    var root = document.head || document.documentElement;
+    if (!root || document.getElementById('tio-print-hide')) return;
+    var st = document.createElement('style');
+    st.id = 'tio-print-hide';
+    st.textContent = '@media print { #tio-gemini-panel, [data-tio-ui] { display: none !important; visibility: hidden !important; opacity: 0 !important; } }';
+    root.appendChild(st);
+  }
+
+  function ensurePanelStyle() {
+    var root = document.head || document.documentElement;
+    if (!root || document.getElementById('tio-ui-style')) return;
+    var st = document.createElement('style');
+    st.id = 'tio-ui-style';
+    st.textContent = [
+      '#tio-gemini-panel {',
+      '  position: fixed;',
+      '  right: 16px;',
+      '  bottom: 16px;',
+      '  z-index: 2147483000;',
+      '  width: 368px;',
+      '  max-width: calc(100vw - 24px);',
+      '  max-height: calc(100vh - 28px);',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  overflow: hidden;',
+      '  padding: 0;',
+      '  margin: 0;',
+      '  background: rgba(15, 23, 42, 0.94);',
+      '  -webkit-backdrop-filter: blur(12px);',
+      '  backdrop-filter: blur(12px);',
+      '  color: #e2e8f0;',
+      '  border: 1px solid rgba(148, 163, 184, 0.24);',
+      '  border-radius: 16px;',
+      '  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;',
+      '  font: 13px/1.42 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;',
+      '  text-align: left;',
+      '  letter-spacing: normal;',
+      '  text-transform: none;',
+      '}',
+      '#tio-gemini-panel, #tio-gemini-panel * { box-sizing: border-box; }',
+      '#tio-gemini-panel .tio-head {',
+      '  display: flex;',
+      '  align-items: center;',
+      '  justify-content: space-between;',
+      '  gap: 8px;',
+      '  flex-shrink: 0;',
+      '  padding: 11px 14px;',
+      '  background: linear-gradient(135deg, rgba(30, 41, 59, 0.95), rgba(15, 23, 42, 0.95));',
+      '  border-bottom: 1px solid rgba(148, 163, 184, 0.16);',
+      '}',
+      '#tio-gemini-panel .tio-brand { display: flex; align-items: center; gap: 7px; min-width: 0; }',
+      '#tio-gemini-panel .tio-title { font-size: 14px; font-weight: 700; color: #f8fafc; white-space: nowrap; }',
+      '#tio-gemini-panel .tio-ver {',
+      '  font-size: 10.5px; font-weight: 600; color: #93c5fd;',
+      '  background: rgba(59, 130, 246, 0.16); border: 1px solid rgba(96, 165, 250, 0.35);',
+      '  padding: 1px 6px; border-radius: 999px; line-height: 1.4;',
+      '}',
+      '#tio-gemini-panel .tio-badges { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }',
+      '#tio-gemini-panel .tio-chip {',
+      '  font: 600 10.5px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
+      '  color: #cbd5e1; background: rgba(51, 65, 85, 0.65);',
+      '  border: 1px solid rgba(148, 163, 184, 0.28);',
+      '  padding: 2px 7px; border-radius: 6px; white-space: nowrap;',
+      '}',
+      '#tio-gemini-panel .tio-chip-sp {',
+      '  color: #67e8f9; background: rgba(6, 182, 212, 0.16);',
+      '  border-color: rgba(34, 211, 238, 0.42);',
+      '}',
+      '#tio-gemini-panel .tio-body {',
+      '  flex: 1 1 auto;',
+      '  overflow-y: auto;',
+      '  padding: 11px 12px 12px;',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  gap: 9px;',
+      '  scrollbar-width: thin;',
+      '  scrollbar-color: rgba(100, 116, 139, 0.6) transparent;',
+      '}',
+      '#tio-gemini-panel .tio-body::-webkit-scrollbar, #tio-gemini-panel .tio-log::-webkit-scrollbar { width: 6px; }',
+      '#tio-gemini-panel .tio-body::-webkit-scrollbar-thumb, #tio-gemini-panel .tio-log::-webkit-scrollbar-thumb {',
+      '  background: rgba(100, 116, 139, 0.55); border-radius: 999px;',
+      '}',
+      '#tio-gemini-panel .tio-sub {',
+      '  margin: 0; font-size: 11.5px; color: #94a3b8; line-height: 1.4;',
+      '}',
+      '#tio-gemini-panel .tio-card {',
+      '  background: rgba(30, 41, 59, 0.56);',
+      '  border: 1px solid rgba(148, 163, 184, 0.15);',
+      '  border-radius: 11px;',
+      '  padding: 9px 10px;',
+      '  display: flex;',
+      '  flex-direction: column;',
+      '  gap: 7px;',
+      '}',
+      '#tio-gemini-panel .tio-card-title {',
+      '  font-size: 10.5px; font-weight: 700; text-transform: uppercase;',
+      '  letter-spacing: 0.05em; color: #94a3b8; margin: 0;',
+      '}',
+      '#tio-gemini-panel .tio-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }',
+      '#tio-gemini-panel .tio-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }',
+      '#tio-gemini-panel .tio-row-left { display: flex; align-items: center; gap: 7px; min-width: 0; }',
+      '#tio-gemini-panel .tio-flex { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
+      '#tio-gemini-panel .tio-btn {',
+      '  appearance: none; -webkit-appearance: none;',
+      '  display: inline-flex; align-items: center; justify-content: center; gap: 5px;',
+      '  margin: 0; padding: 7px 10px; min-height: 0;',
+      '  border-radius: 8px;',
+      '  border: 1px solid rgba(148, 163, 184, 0.25);',
+      '  background: rgba(51, 65, 85, 0.72);',
+      '  background-image: none;',
+      '  color: #f1f5f9;',
+      '  font: 600 12px/1.25 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;',
+      '  text-shadow: none; text-transform: none; letter-spacing: normal;',
+      '  box-shadow: none;',
+      '  cursor: pointer;',
+      '  transition: background 0.14s ease, border-color 0.14s ease, transform 0.08s ease, opacity 0.14s ease;',
+      '}',
+      '#tio-gemini-panel .tio-btn:hover:not(:disabled) { background: rgba(71, 85, 105, 0.92); border-color: rgba(148, 163, 184, 0.45); }',
+      '#tio-gemini-panel .tio-btn:active:not(:disabled) { transform: translateY(1px); }',
+      '#tio-gemini-panel .tio-btn:disabled { opacity: 0.42; cursor: not-allowed; }',
+      '#tio-gemini-panel .tio-btn-sm { padding: 4px 8px; font-size: 11.5px; border-radius: 7px; }',
+      '#tio-gemini-panel .tio-btn-primary {',
+      '  background: linear-gradient(135deg, #059669, #10b981);',
+      '  border-color: rgba(52, 211, 153, 0.48); color: #fff;',
+      '}',
+      '#tio-gemini-panel .tio-btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, #047857, #059669); }',
+      '#tio-gemini-panel .tio-btn-danger {',
+      '  background: rgba(220, 38, 38, 0.22);',
+      '  border-color: rgba(248, 113, 113, 0.42); color: #fecaca;',
+      '}',
+      '#tio-gemini-panel .tio-btn-danger:hover:not(:disabled) { background: rgba(220, 38, 38, 0.36); }',
+      '#tio-gemini-panel .tio-btn-cert {',
+      '  width: 100%;',
+      '  background: linear-gradient(135deg, #2563eb, #4f46e5);',
+      '  border-color: rgba(129, 140, 248, 0.48); color: #fff;',
+      '}',
+      '#tio-gemini-panel .tio-btn-cert:hover:not(:disabled) { background: linear-gradient(135deg, #1d4ed8, #4338ca); }',
+      '#tio-gemini-panel .tio-btn-hk {',
+      '  font: 600 11.5px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
+      '  background: rgba(15, 23, 42, 0.9); border-color: rgba(148, 163, 184, 0.34); color: #e2e8f0;',
+      '  padding: 5px 9px; min-width: 108px;',
+      '}',
+      '#tio-gemini-panel .tio-btn-hk.is-recording {',
+      '  border-color: #f59e0b; color: #fde68a; background: rgba(120, 53, 15, 0.45);',
+      '}',
+      '#tio-gemini-panel .tio-lbl {',
+      '  display: flex; align-items: center; justify-content: space-between; gap: 8px;',
+      '  margin: 0; font: 500 12.5px/1.35 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;',
+      '  color: #e2e8f0; cursor: pointer;',
+      '}',
+      '#tio-gemini-panel .tio-field-lbl {',
+      '  display: block; margin: 4px 0 0; font-size: 11.5px; color: #cbd5e1; font-weight: 500;',
+      '}',
+      '#tio-gemini-panel .tio-switch {',
+      '  position: relative; display: inline-block; width: 34px; height: 19px; flex-shrink: 0;',
+      '}',
+      '#tio-gemini-panel .tio-switch input {',
+      '  opacity: 0; width: 0; height: 0; margin: 0; position: absolute;',
+      '}',
+      '#tio-gemini-panel .tio-slider {',
+      '  position: absolute; inset: 0; border-radius: 999px; cursor: pointer;',
+      '  background: rgba(71, 85, 105, 0.85); border: 1px solid rgba(148, 163, 184, 0.25);',
+      '  transition: background 0.16s ease, border-color 0.16s ease;',
+      '}',
+      '#tio-gemini-panel .tio-slider::before {',
+      '  content: ""; position: absolute; width: 13px; height: 13px; left: 2px; top: 2px;',
+      '  border-radius: 50%; background: #f8fafc; transition: transform 0.16s ease;',
+      '  box-shadow: 0 1px 2px rgba(0,0,0,0.35);',
+      '}',
+      '#tio-gemini-panel .tio-switch input:checked + .tio-slider {',
+      '  background: #10b981; border-color: rgba(52, 211, 153, 0.6);',
+      '}',
+      '#tio-gemini-panel .tio-switch input:checked + .tio-slider::before { transform: translateX(15px); }',
+      '#tio-gemini-panel .tio-switch-cyan input:checked + .tio-slider {',
+      '  background: #0891b2; border-color: rgba(34, 211, 238, 0.65);',
+      '}',
+      '#tio-gemini-panel .tio-input, #tio-gemini-panel .tio-textarea {',
+      '  display: block; width: 100%; margin: 3px 0 0; padding: 6px 8px;',
+      '  border-radius: 7px; border: 1px solid rgba(100, 116, 139, 0.55);',
+      '  background: rgba(2, 6, 23, 0.72); color: #f8fafc;',
+      '  font: 500 12px/1.38 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;',
+      '  box-shadow: none; outline: none;',
+      '}',
+      '#tio-gemini-panel .tio-input:focus, #tio-gemini-panel .tio-textarea:focus {',
+      '  border-color: #60a5fa; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);',
+      '}',
+      '#tio-gemini-panel .tio-textarea {',
+      '  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
+      '  font-size: 11.5px; resize: vertical; min-height: 68px;',
+      '}',
+      '#tio-gemini-panel .tio-num { width: 64px; text-align: center; margin: 0; padding: 4px 6px; }',
+      '#tio-gemini-panel .tio-gate-dot {',
+      '  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: #64748b;',
+      '  box-shadow: 0 0 0 2px rgba(255,255,255,0.08);',
+      '}',
+      '#tio-gemini-panel .tio-gate-txt {',
+      '  font-size: 11.5px; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+      '}',
+      '#tio-gemini-panel .tio-hint {',
+      '  margin: 0; font-size: 10.5px; color: #94a3b8; line-height: 1.35;',
+      '}',
+      '#tio-gemini-panel .tio-details {',
+      '  background: rgba(30, 41, 59, 0.44);',
+      '  border: 1px solid rgba(148, 163, 184, 0.14);',
+      '  border-radius: 11px;',
+      '  overflow: hidden;',
+      '}',
+      '#tio-gemini-panel .tio-details summary {',
+      '  cursor: pointer; user-select: none; list-style: none;',
+      '  padding: 8px 10px; font-size: 12px; font-weight: 600; color: #cbd5e1;',
+      '  display: flex; align-items: center; justify-content: space-between;',
+      '}',
+      '#tio-gemini-panel .tio-details summary::-webkit-details-marker { display: none; }',
+      '#tio-gemini-panel .tio-details summary::after { content: "▾"; font-size: 11px; color: #94a3b8; transition: transform 0.15s ease; }',
+      '#tio-gemini-panel .tio-details[open] summary::after { transform: rotate(180deg); }',
+      '#tio-gemini-panel .tio-details[open] summary { border-bottom: 1px solid rgba(148, 163, 184, 0.12); color: #f1f5f9; }',
+      '#tio-gemini-panel .tio-details-body { padding: 8px 10px 9px; display: flex; flex-direction: column; gap: 7px; }',
+      '#tio-gemini-panel .tio-foot {',
+      '  flex-shrink: 0; padding: 8px 12px 10px;',
+      '  background: rgba(2, 6, 23, 0.52);',
+      '  border-top: 1px solid rgba(148, 163, 184, 0.14);',
+      '  display: flex; flex-direction: column; gap: 4px;',
+      '}',
+      '#tio-gemini-panel .tio-hidden-note {',
+      '  font-size: 11px; color: #fde68a; line-height: 1.3;',
+      '}',
+      '#tio-gemini-panel .tio-hidden-note:empty { display: none; }',
+      '#tio-gemini-panel .tio-log {',
+      '  margin: 0; padding: 6px 8px; max-height: 102px; overflow-y: auto;',
+      '  border-radius: 7px; background: rgba(2, 6, 23, 0.68);',
+      '  border: 1px solid rgba(51, 65, 85, 0.55);',
+      '  color: #cbd5e1; white-space: pre-wrap; word-break: break-word;',
+      '  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;',
+      '  scrollbar-width: thin;',
+      '}',
+      '#tio-gemini-panel .tio-log:empty::before { content: "Sẵn sàng."; color: #64748b; }'
+    ].join('\n');
+    root.appendChild(st);
+  }
+
+  function ensureStyles() {
+    ensurePrintStyle();
+    ensurePanelStyle();
+  }
+
+  function syncPanelVisibility() {
+    var p = document.getElementById('tio-gemini-panel');
+    if (!p) return;
+    var spActive = UI.streamproof && (UI.spBlur || UI.spHiddenTab || UI.spShot || UI.spCaptureCount > 0);
+    var hide = UI.hidden || UI.printing || spActive;
+    if (hide) p.style.setProperty('display', 'none', 'important');
+    else p.style.removeProperty('display');
+  }
+
+  function setPanelHidden(h) {
+    UI.hidden = !!h;
+    if (!UI.hidden) UI.printing = false; // mở bằng phím tắt luôn thoát trạng thái in nếu bị kẹt
+    ssSet('tio_panel_hidden', UI.hidden ? '1' : '0');
+    syncPanelVisibility();
+  }
+
+  function togglePanel() {
+    setPanelHidden(!UI.hidden);
+  }
+
+  function syncHotkeyUI() {
+    var label = formatHotkey(UI.hotkey);
+    var btn = document.querySelector('#tio-gemini-panel [data-hotkey-btn]');
+    if (btn) {
+      btn.textContent = UI.recordingHotkey ? 'Nhấn tổ hợp phím…' : label;
+      btn.classList.toggle('is-recording', UI.recordingHotkey);
+    }
+    var chip = document.querySelector('#tio-gemini-panel [data-hotkey-chip]');
+    if (chip) chip.textContent = label;
+  }
+
+  function syncStreamproofUI() {
+    var chk = document.querySelector('#tio-gemini-panel [data-streamproof]');
+    if (chk) chk.checked = UI.streamproof;
+    var badge = document.querySelector('#tio-gemini-panel [data-sp-badge]');
+    if (badge) badge.style.display = UI.streamproof ? '' : 'none';
+  }
+
+  function setStreamproof(on) {
+    UI.streamproof = !!on;
+    lsSet('tio_streamproof', UI.streamproof ? '1' : '0');
+    if (!UI.streamproof) {
+      UI.spBlur = false;
+      UI.spHiddenTab = false;
+      UI.spShot = false;
+      if (UI.spShotTimer) { clearTimeout(UI.spShotTimer); UI.spShotTimer = null; }
+    } else {
+      UI.spHiddenTab = !!document.hidden;
+    }
+    syncStreamproofUI();
+    syncPanelVisibility();
+  }
+
+  function cloakForScreenshot(ms) {
+    if (!UI.streamproof || UI.recordingHotkey) return;
+    UI.spShot = true;
+    syncPanelVisibility();
+    if (UI.spShotTimer) clearTimeout(UI.spShotTimer);
+    UI.spShotTimer = setTimeout(function () {
+      UI.spShotTimer = null;
+      UI.spShot = false;
+      syncPanelVisibility();
+    }, ms || 1800);
+  }
+
+  function hookDisplayMedia() {
+    if (UI.gdmHooked) return;
+    try {
+      var md = W.navigator && W.navigator.mediaDevices;
+      if (!md || typeof md.getDisplayMedia !== 'function' || md.getDisplayMedia.__tioSpHooked) return;
+      UI.gdmHooked = true;
+      var orig = md.getDisplayMedia;
+      var wrapped = function () {
+        if (!UI.streamproof) return orig.apply(this, arguments);
+        UI.spCaptureCount++;
+        syncPanelVisibility();
+        var dec = function () {
+          UI.spCaptureCount = Math.max(0, UI.spCaptureCount - 1);
+          syncPanelVisibility();
+        };
+        return orig.apply(this, arguments).then(function (stream) {
+          var tracks = (stream && typeof stream.getVideoTracks === 'function') ? stream.getVideoTracks() : [];
+          if (!tracks.length) { dec(); return stream; }
+          var done = false;
+          var onceDec = function () { if (done) return; done = true; dec(); };
+          tracks.forEach(function (tr) {
+            try { tr.addEventListener('ended', onceDec, { once: true }); } catch (e) {}
+          });
+          return stream;
+        }, function (err) {
+          dec();
+          throw err;
+        });
+      };
+      wrapped.__tioSpHooked = true;
+      md.getDisplayMedia = wrapped;
+    } catch (e) {}
+  }
+
+  function printCertificate() {
+    ensurePrintStyle();
+    UI.printing = true;
+    syncPanelVisibility();
+    if (typeof UI.activeLog === 'function') {
+      UI.activeLog('· Mở hộp thoại in PDF (đã ẩn menu). Chọn "Lưu dưới dạng PDF" và tắt Đầu trang & chân trang.');
+    }
+    setTimeout(function () {
+      try { W.print(); } catch (e) {
+        try { window.print(); } catch (e2) {}
+        UI.printing = false;
+        syncPanelVisibility();
+      }
+    }, 80);
+  }
+
+  function installGlobalUIListeners() {
+    if (UI.listenersInstalled) return;
+    UI.listenersInstalled = true;
+
+    function handleKey(e, isKeyDown) {
+      if (isKeyDown && UI.recordingHotkey) {
+        if (/^(Control|Shift|Alt|Meta|OS)(Left|Right)?$/.test(e.code || '')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        if (e.code === 'Escape') {
+          UI.recordingHotkey = false;
+          syncHotkeyUI();
+          if (typeof UI.activeLog === 'function') UI.activeLog('· Đã huỷ đổi phím tắt.');
+          return;
+        }
+        var isFn = /^F([1-9]|1[0-2])$/.test(e.code || '');
+        var hasMod = e.ctrlKey || e.altKey || e.shiftKey || e.metaKey;
+        if (!isFn && !hasMod) {
+          if (typeof UI.activeLog === 'function') UI.activeLog('· Cần kèm Ctrl/Alt/Shift hoặc dùng phím F1–F12.');
+          return;
+        }
+        UI.recordingHotkey = false;
+        saveHotkey({ ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, code: e.code });
+        if (typeof UI.activeLog === 'function') UI.activeLog('· Phím tắt mới: ' + formatHotkey(UI.hotkey));
+        return;
+      }
+
+      if (UI.streamproof && isScreenshotKey(e)) {
+        cloakForScreenshot(1800);
+      }
+
+      if (!isKeyDown || e.repeat) return;
+      if (matchHotkey(e, UI.hotkey)) {
+        var isFnKey = /^F([1-9]|1[0-2])$/.test(UI.hotkey.code || '');
+        var hasHardMod = UI.hotkey.ctrl || UI.hotkey.alt || UI.hotkey.meta;
+        if (isEditableTarget(e.target) && !isFnKey && !hasHardMod) return;
+        e.preventDefault();
+        e.stopPropagation();
+        togglePanel();
+      }
+    }
+
+    W.addEventListener('keydown', function (e) { handleKey(e, true); }, true);
+    W.addEventListener('keyup', function (e) { handleKey(e, false); }, true);
+
+    W.addEventListener('blur', function () {
+      if (!UI.streamproof) return;
+      UI.spBlur = true;
+      syncPanelVisibility();
+    }, true);
+    W.addEventListener('focus', function () {
+      UI.spBlur = false;
+      UI.spHiddenTab = !!document.hidden;
+      syncPanelVisibility();
+    }, true);
+    // capture phase trên W bắt được sự kiện visibilitychange từ document mà không mất sau swap()
+    W.addEventListener('visibilitychange', function () {
+      if (!UI.streamproof) return;
+      UI.spHiddenTab = !!document.hidden;
+      syncPanelVisibility();
+    }, true);
+
+    W.addEventListener('beforeprint', function () {
+      ensurePrintStyle();
+      UI.printing = true;
+      syncPanelVisibility();
+    }, true);
+    W.addEventListener('afterprint', function () {
+      UI.printing = false;
+      syncPanelVisibility();
+    }, true);
+
+    hookDisplayMedia();
+
+    if (typeof GM_registerMenuCommand === 'function') {
+      try { GM_registerMenuCommand('Ẩn / Hiện Tio Quiz', togglePanel); } catch (e) {}
+      try { GM_registerMenuCommand('Tải chứng chỉ (PDF)', printCertificate); } catch (e) {}
+    }
+  }
 
   function fmtInterval(ms) {
     if (ms < 1000) return ms + 'ms';
