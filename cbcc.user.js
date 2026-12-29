@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
-// @version      4.2
-// @description  Gộp 2 script: vượt cổng phòng chờ + panel tự giải QTI (Xem đáp án → chọn đáp án đúng → Gửi → Trang sau) + Gemini + mở câu hỏi ẩn + tải chứng chỉ PDF không dính menu. v4.2: bỏ nút × và nút nổi Tio gate/Tio Quiz, tích hợp vào menu thiết kế lại, thêm cài đặt phím tắt ẩn/hiện, @media print & chế độ Streamproof (phía trình duyệt).
+// @version      4.3
+// @description  Gộp 2 script: vượt cổng phòng chờ + panel tự giải QTI (Xem đáp án → chọn đáp án đúng → Gửi → Trang sau) + Gemini + mở câu hỏi ẩn + in/lưu chứng chỉ PDF không dính menu. v4.3: chuyển giao diện sang 3 tab chống cắt nội dung (sửa lỗi flex-shrink), sửa triệt để phím tắt (đổi mặc định Ctrl+Shift+H, bind đa tầng document/window/W sau swap, thêm chọn tay dự phòng), thêm tuỳ chọn ẩn viền ngày giờ/URL khi in (@page margin:0).
 // @match        https://cbcc.binhdanhocvuso.gov.vn/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
@@ -824,54 +824,100 @@
     }, 80);
   }
 
+  var _seenKeyEvents = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;
+  var _lastKeyEvent = null;
+
+  function handleGlobalKey(e, isKeyDown) {
+    if (!e) return;
+    if (_seenKeyEvents) {
+      if (_seenKeyEvents.has(e)) return;
+      _seenKeyEvents.add(e);
+    } else {
+      if (_lastKeyEvent === e) return;
+      _lastKeyEvent = e;
+    }
+
+    var code = eventCodeOf(e);
+
+    if (isKeyDown && UI.recordingHotkey) {
+      if (MOD_ONLY_RE.test(code)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      if (code === 'Escape' || e.key === 'Escape') {
+        UI.recordingHotkey = false;
+        syncHotkeyUI();
+        setHotkeyMsg('Đã huỷ đổi phím tắt.', '');
+        return;
+      }
+      if (!code) {
+        setHotkeyMsg('Không nhận diện được phím này, thử chọn thủ công bên dưới.', 'warn');
+        return;
+      }
+      var hasMod = !!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey);
+      var isStandalone = STANDALONE_KEY_RE.test(code);
+      if (!isStandalone && !hasMod) {
+        setHotkeyMsg('Cần kèm Ctrl/Alt/Shift hoặc dùng F1–F12 / Ins / Pause / `.', 'warn');
+        return;
+      }
+      UI.recordingHotkey = false;
+      saveHotkey({ ctrl: !!e.ctrlKey, alt: !!e.altKey, shift: !!e.shiftKey, meta: !!e.metaKey, code: code });
+      var msg = 'Đã lưu phím tắt: ' + formatHotkey(UI.hotkey);
+      setHotkeyMsg(msg, 'ok');
+      if (typeof UI.activeLog === 'function') UI.activeLog('· ' + msg);
+      return;
+    }
+
+    if (UI.streamproof && isScreenshotKey(e)) {
+      cloakForScreenshot(1800);
+    }
+
+    if (!isKeyDown || e.repeat) return;
+    if (matchHotkey(e, UI.hotkey)) {
+      var isStd = STANDALONE_KEY_RE.test(UI.hotkey.code || '');
+      var hasHardMod = !!(UI.hotkey.ctrl || UI.hotkey.alt || UI.hotkey.meta);
+      if (isEditableTarget(e.target) && !isStd && !hasHardMod) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      togglePanel();
+    }
+  }
+
+  function installDocKeyListeners() {
+    var kd = function (e) { handleGlobalKey(e, true); };
+    var ku = function (e) { handleGlobalKey(e, false); };
+    // Gắn lại trên document mới sau mỗi lần swap() (document.open() xoá listener trên document)
+    try {
+      if (document && !document.__tioDocKeyBound) {
+        document.__tioDocKeyBound = true;
+        document.addEventListener('keydown', kd, true);
+        document.addEventListener('keyup', ku, true);
+      }
+    } catch (e) {}
+    try {
+      if (typeof window !== 'undefined' && !window.__tioWinKeyBound) {
+        window.__tioWinKeyBound = true;
+        window.addEventListener('keydown', kd, true);
+        window.addEventListener('keyup', ku, true);
+      }
+    } catch (e) {}
+    try {
+      if (W && W !== window && !W.__tioWKeyBound) {
+        W.__tioWKeyBound = true;
+        W.addEventListener('keydown', kd, true);
+        W.addEventListener('keyup', ku, true);
+      }
+    } catch (e) {}
+  }
+
   function installGlobalUIListeners() {
+    installDocKeyListeners();
     if (UI.listenersInstalled) return;
     UI.listenersInstalled = true;
 
-    function handleKey(e, isKeyDown) {
-      if (isKeyDown && UI.recordingHotkey) {
-        if (/^(Control|Shift|Alt|Meta|OS)(Left|Right)?$/.test(e.code || '')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        if (e.code === 'Escape') {
-          UI.recordingHotkey = false;
-          syncHotkeyUI();
-          if (typeof UI.activeLog === 'function') UI.activeLog('· Đã huỷ đổi phím tắt.');
-          return;
-        }
-        var isFn = /^F([1-9]|1[0-2])$/.test(e.code || '');
-        var hasMod = e.ctrlKey || e.altKey || e.shiftKey || e.metaKey;
-        if (!isFn && !hasMod) {
-          if (typeof UI.activeLog === 'function') UI.activeLog('· Cần kèm Ctrl/Alt/Shift hoặc dùng phím F1–F12.');
-          return;
-        }
-        UI.recordingHotkey = false;
-        saveHotkey({ ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, code: e.code });
-        if (typeof UI.activeLog === 'function') UI.activeLog('· Phím tắt mới: ' + formatHotkey(UI.hotkey));
-        return;
-      }
-
-      if (UI.streamproof && isScreenshotKey(e)) {
-        cloakForScreenshot(1800);
-      }
-
-      if (!isKeyDown || e.repeat) return;
-      if (matchHotkey(e, UI.hotkey)) {
-        var isFnKey = /^F([1-9]|1[0-2])$/.test(UI.hotkey.code || '');
-        var hasHardMod = UI.hotkey.ctrl || UI.hotkey.alt || UI.hotkey.meta;
-        if (isEditableTarget(e.target) && !isFnKey && !hasHardMod) return;
-        e.preventDefault();
-        e.stopPropagation();
-        togglePanel();
-      }
-    }
-
-    W.addEventListener('keydown', function (e) { handleKey(e, true); }, true);
-    W.addEventListener('keyup', function (e) { handleKey(e, false); }, true);
-
     W.addEventListener('blur', function () {
-      if (!UI.streamproof) return;
+      if (!UI.streamproof || UI.recordingHotkey) return;
       UI.spBlur = true;
       syncPanelVisibility();
     }, true);
@@ -880,7 +926,6 @@
       UI.spHiddenTab = !!document.hidden;
       syncPanelVisibility();
     }, true);
-    // capture phase trên W bắt được sự kiện visibilitychange từ document mà không mất sau swap()
     W.addEventListener('visibilitychange', function () {
       if (!UI.streamproof) return;
       UI.spHiddenTab = !!document.hidden;
@@ -901,7 +946,7 @@
 
     if (typeof GM_registerMenuCommand === 'function') {
       try { GM_registerMenuCommand('Ẩn / Hiện Tio Quiz', togglePanel); } catch (e) {}
-      try { GM_registerMenuCommand('Tải chứng chỉ (PDF)', printCertificate); } catch (e) {}
+      try { GM_registerMenuCommand('In / Lưu chứng chỉ (PDF)', printCertificate); } catch (e) {}
     }
   }
 
@@ -966,6 +1011,7 @@
     installHooks();
     setTimeout(function () {
       ensureStyles();
+      installDocKeyListeners();
       UI.spHiddenTab = !!document.hidden;
       if (isQueuePage()) startAuto();
       else setGateStatus('Tio gate ✅', '#22c55e');
@@ -1128,6 +1174,7 @@
   W.__tioShowMenu = function () { setPanelHidden(false); };
   W.__tioHideMenu = function () { setPanelHidden(true); };
   W.__tioPrintCert = printCertificate;
+  W.__tioResetHotkey = function () { UI.recordingHotkey = false; saveHotkey(DEFAULT_HOTKEY); };
 
   function boot() {
     ensureStyles();
@@ -1167,6 +1214,7 @@
         return;
       }
       try {
+        installDocKeyListeners();
         quizInst = createQuiz();
         syncGateUI();
       } catch (e) { quizInst = null; }
@@ -2174,67 +2222,83 @@
       '<div class="tio-head">' +
         '<div class="tio-brand">' +
           '<span class="tio-title">Tio Quiz · QTI</span>' +
-          '<span class="tio-ver">v4.2</span>' +
+          '<span class="tio-ver">v4.3</span>' +
         '</div>' +
         '<div class="tio-badges">' +
           '<span class="tio-chip tio-chip-sp" data-sp-badge title="Streamproof đang bật" style="display:none">SP</span>' +
           '<span class="tio-chip" data-hotkey-chip title="Phím tắt ẩn/hiện menu"></span>' +
         '</div>' +
       '</div>' +
+      '<div class="tio-tabs" role="tablist">' +
+        '<button type="button" class="tio-tab" data-tab="main">Điều khiển</button>' +
+        '<button type="button" class="tio-tab" data-tab="sheet">Bảng đáp án</button>' +
+        '<button type="button" class="tio-tab" data-tab="settings">Cài đặt</button>' +
+      '</div>' +
       '<div class="tio-body">' +
-        '<p class="tio-sub">Xem đáp án → chọn đáp án đúng → Gửi → Trang sau (lặp lại).</p>' +
-        '<div class="tio-grid2">' +
-          '<button type="button" class="tio-btn tio-btn-primary" data-auto>▶ Tự động</button>' +
-          '<button type="button" class="tio-btn tio-btn-danger" data-stop disabled>■ Dừng</button>' +
-          '<button type="button" class="tio-btn" data-expand-now>Mở câu hỏi ẩn</button>' +
-          '<button type="button" class="tio-btn" data-diag>Chẩn đoán</button>' +
-        '</div>' +
-        '<button type="button" class="tio-btn tio-btn-cert" data-print-cert>📄 Tải chứng chỉ (PDF)</button>' +
-        '<div class="tio-card">' +
-          '<div class="tio-card-title">Thiết lập nhanh</div>' +
-          '<label class="tio-lbl"><span>Mở câu hỏi ẩn trong video</span><span class="tio-switch"><input data-expand type="checkbox" checked><span class="tio-slider"></span></span></label>' +
-          '<label class="tio-lbl"><span>Bỏ qua trang không có câu hỏi</span><span class="tio-switch"><input data-skip type="checkbox" checked><span class="tio-slider"></span></span></label>' +
-          '<label class="tio-lbl"><span>Số luồng (1–96)</span><input class="tio-input tio-num" data-threads type="number" min="1" max="96" step="1"></label>' +
-        '</div>' +
-        '<div class="tio-card">' +
-          '<div class="tio-card-title">Cổng phòng chờ · Tio gate</div>' +
-          '<div class="tio-row-left">' +
-            '<span class="tio-gate-dot" data-gate-dot></span>' +
-            '<span class="tio-gate-txt" data-gate-status>Cổng: Tio gate</span>' +
-          '</div>' +
+        '<div class="tio-pane" data-pane="main">' +
+          '<p class="tio-sub">Xem đáp án → chọn đáp án đúng → Gửi → Trang sau (lặp lại).</p>' +
           '<div class="tio-grid2">' +
-            '<button type="button" class="tio-btn tio-btn-sm" data-gate-toggle>Tự thử lại: BẬT</button>' +
-            '<button type="button" class="tio-btn tio-btn-sm" data-gate-retry>Thử lại ngay</button>' +
+            '<button type="button" class="tio-btn tio-btn-primary" data-auto>▶ Tự động</button>' +
+            '<button type="button" class="tio-btn tio-btn-danger" data-stop disabled>■ Dừng</button>' +
+            '<button type="button" class="tio-btn" data-expand-now>Mở câu hỏi ẩn</button>' +
+            '<button type="button" class="tio-btn" data-diag>Chẩn đoán</button>' +
           '</div>' +
-        '</div>' +
-        '<div class="tio-card">' +
-          '<div class="tio-card-title">Hiển thị &amp; Riêng tư</div>' +
-          '<div class="tio-row">' +
-            '<span style="font-size:12.5px;color:#e2e8f0;font-weight:500">Phím tắt ẩn/hiện</span>' +
-            '<div class="tio-flex" style="flex-wrap:nowrap">' +
-              '<button type="button" class="tio-btn tio-btn-hk" data-hotkey-btn title="Bấm rồi nhấn tổ hợp phím mới"></button>' +
-              '<button type="button" class="tio-btn tio-btn-sm" data-hotkey-reset title="Đặt lại mặc định (Alt + Shift + H)">↺</button>' +
+          '<button type="button" class="tio-btn tio-btn-cert" data-print-cert>📄 In / Lưu chứng chỉ (PDF)</button>' +
+          '<div class="tio-card">' +
+            '<div class="tio-card-title">Thiết lập nhanh</div>' +
+            '<label class="tio-lbl"><span>Mở câu hỏi ẩn trong video</span><span class="tio-switch"><input data-expand type="checkbox" checked><span class="tio-slider"></span></span></label>' +
+            '<label class="tio-lbl"><span>Bỏ qua trang không có câu hỏi</span><span class="tio-switch"><input data-skip type="checkbox" checked><span class="tio-slider"></span></span></label>' +
+            '<label class="tio-lbl"><span>Số luồng (1–96)</span><input class="tio-input tio-num" data-threads type="number" min="1" max="96" step="1"></label>' +
+          '</div>' +
+          '<div class="tio-card">' +
+            '<div class="tio-card-title">Cổng phòng chờ · Tio gate</div>' +
+            '<div class="tio-row-left">' +
+              '<span class="tio-gate-dot" data-gate-dot></span>' +
+              '<span class="tio-gate-txt" data-gate-status>Cổng: Tio gate</span>' +
+            '</div>' +
+            '<div class="tio-grid2">' +
+              '<button type="button" class="tio-btn tio-btn-sm" data-gate-toggle>Tự thử lại: BẬT</button>' +
+              '<button type="button" class="tio-btn tio-btn-sm" data-gate-retry>Thử lại ngay</button>' +
             '</div>' +
           '</div>' +
-          '<label class="tio-lbl"><span>Chế độ Streamproof</span><span class="tio-switch tio-switch-cyan"><input data-streamproof type="checkbox"><span class="tio-slider"></span></span></label>' +
-          '<p class="tio-hint">Tự ẩn khi mất focus, PrintScreen &amp; in PDF. Trình duyệt không chặn được OBS/OS quay trực tiếp lúc tab đang mở.</p>' +
         '</div>' +
-        '<details class="tio-details">' +
-          '<summary>Bảng đáp án tự nhập (theo mã câu)</summary>' +
-          '<div class="tio-details-body">' +
+        '<div class="tio-pane" data-pane="sheet">' +
+          '<div class="tio-card">' +
+            '<div class="tio-card-title">Bảng đáp án tự nhập (theo mã câu)</div>' +
             '<label class="tio-lbl"><span>Dùng bảng đáp án khi tự động</span><span class="tio-switch"><input data-sheetmode type="checkbox"><span class="tio-slider"></span></span></label>' +
-            '<textarea class="tio-textarea" data-sheet rows="3" placeholder="afe457:A&#10;ef0cd2:B&#10;3028c6:AC&#10;afe457#2:B"></textarea>' +
-            '<div class="tio-flex">' +
+            '<textarea class="tio-textarea" data-sheet rows="8" placeholder="afe457:A&#10;ef0cd2:B&#10;3028c6:AC&#10;afe457#2:B"></textarea>' +
+            '<div class="tio-grid3">' +
               '<button type="button" class="tio-btn tio-btn-sm" data-copy-q>Copy + prompt</button>' +
               '<button type="button" class="tio-btn tio-btn-sm tio-btn-primary" data-sheet-apply>Điền + Gửi</button>' +
               '<button type="button" class="tio-btn tio-btn-sm" data-sheet-clear>Xoá bảng</button>' +
             '</div>' +
             '<div class="tio-hint" data-sheet-info></div>' +
           '</div>' +
-        '</details>' +
-        '<details class="tio-details">' +
-          '<summary>Gemini (không bắt buộc)</summary>' +
-          '<div class="tio-details-body">' +
+        '</div>' +
+        '<div class="tio-pane" data-pane="settings">' +
+          '<div class="tio-card">' +
+            '<div class="tio-card-title">Hiển thị &amp; Phím tắt</div>' +
+            '<div class="tio-row">' +
+              '<span style="font-size:12.5px;color:#e2e8f0;font-weight:500">Phím tắt ẩn/hiện</span>' +
+              '<div class="tio-flex" style="flex-wrap:nowrap">' +
+                '<button type="button" class="tio-btn tio-btn-hk" data-hotkey-btn title="Bấm rồi nhấn tổ hợp phím mới"></button>' +
+                '<button type="button" class="tio-btn tio-btn-sm" data-hotkey-reset title="Đặt lại mặc định (Ctrl + Shift + H)">↺</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="tio-hk-manual">' +
+              '<label class="tio-hk-mod"><input type="checkbox" data-hk-ctrl>Ctrl</label>' +
+              '<label class="tio-hk-mod"><input type="checkbox" data-hk-alt>Alt</label>' +
+              '<label class="tio-hk-mod"><input type="checkbox" data-hk-shift>Shift</label>' +
+              '<select class="tio-select" data-hk-code aria-label="Chọn phím"><option value="KeyH">H</option><option value="KeyQ">Q</option><option value="KeyX">X</option><option value="KeyZ">Z</option><option value="KeyB">B</option><option value="KeyK">K</option><option value="KeyM">M</option><option value="KeyJ">J</option><option value="KeyG">G</option><option value="KeyY">Y</option><option value="KeyU">U</option><option value="KeyO">O</option><option value="KeyE">E</option><option value="KeyL">L</option><option value="KeyA">A</option><option value="KeyC">C</option><option value="KeyD">D</option><option value="KeyF">F</option><option value="KeyI">I</option><option value="KeyN">N</option><option value="KeyP">P</option><option value="KeyR">R</option><option value="KeyS">S</option><option value="KeyT">T</option><option value="KeyV">V</option><option value="KeyW">W</option><option value="Backquote">`</option><option value="Insert">Ins</option><option value="Pause">Pause</option><option value="F2">F2</option><option value="F4">F4</option><option value="F6">F6</option><option value="F7">F7</option><option value="F8">F8</option><option value="F9">F9</option><option value="F10">F10</option><option value="F12">F12</option><option value="BracketLeft">[</option><option value="BracketRight">]</option><option value="Slash">/</option><option value="Backslash">\\</option><option value="Space">Space</option><option value="Digit1">1</option><option value="Digit2">2</option><option value="Digit3">3</option><option value="Digit4">4</option><option value="Digit5">5</option><option value="Digit6">6</option><option value="Digit7">7</option><option value="Digit8">8</option><option value="Digit9">9</option><option value="Digit0">0</option></select>' +
+              '<button type="button" class="tio-btn tio-btn-sm" data-hotkey-save style="margin-left:auto">Áp dụng</button>' +
+            '</div>' +
+            '<p class="tio-hk-msg" data-hotkey-msg></p>' +
+            '<label class="tio-lbl"><span>Chế độ Streamproof</span><span class="tio-switch tio-switch-cyan"><input data-streamproof type="checkbox"><span class="tio-slider"></span></span></label>' +
+            '<label class="tio-lbl"><span>Ẩn viền ngày giờ/URL khi in</span><span class="tio-switch"><input data-print-nomargin type="checkbox"><span class="tio-slider"></span></span></label>' +
+            '<p class="tio-hint">Bật "Ẩn viền..." để thêm @page { margin: 0 } bỏ 2 dải trắng ngày giờ &amp; URL lúc Ctrl+P.</p>' +
+          '</div>' +
+          '<div class="tio-card">' +
+            '<div class="tio-card-title">Gemini (không bắt buộc)</div>' +
             '<label class="tio-field-lbl">Gemini API key<input class="tio-input" data-key type="password" autocomplete="off" placeholder="Nhập key trong phiên này"></label>' +
             '<label class="tio-field-lbl">Model<input class="tio-input" data-model list="tio-model-list" value="gemini-helium" autocomplete="off" placeholder="tên model Gemini"></label>' +
             '<datalist id="tio-model-list"><option value="gemini-helium"></option><option value="gemini-3.8-flash"></option><option value="gemini-3.5-flash-lite"></option></datalist>' +
@@ -2243,7 +2307,7 @@
               '<button type="button" class="tio-btn tio-btn-sm tio-btn-danger" data-gstop disabled>Dừng Gemini</button>' +
             '</div>' +
           '</div>' +
-        '</details>' +
+        '</div>' +
       '</div>' +
       '<div class="tio-foot">' +
         '<div class="tio-hidden-note" data-hidden-status></div>' +
@@ -2252,6 +2316,7 @@
     document.body.appendChild(panel);
 
     const get = s => panel.querySelector(s);
+    setActiveTab(UI.activeTab);
     syncPanelVisibility();
     syncGateUI();
     syncHotkeyUI();
@@ -2321,19 +2386,55 @@
     get('[data-print-cert]').onclick = printCertificate;
     get('[data-gate-toggle]').onclick = toggleGateAutoRetry;
     get('[data-gate-retry]').onclick = retryGateNow;
-    get('[data-hotkey-btn]').onclick = () => {
+    all('[data-tab]', panel).forEach(btn => {
+      btn.onclick = () => setActiveTab(btn.getAttribute('data-tab'));
+    });
+    get('[data-hotkey-btn]').onclick = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      installDocKeyListeners();
       UI.recordingHotkey = !UI.recordingHotkey;
+      UI.spBlur = false;
       syncHotkeyUI();
-      if (UI.recordingHotkey) log('· Nhấn tổ hợp phím mới (Esc để huỷ)…');
+      syncPanelVisibility();
+      if (UI.recordingHotkey) {
+        setHotkeyMsg('Đang chờ phím… nhấn tổ hợp mới (hoặc Esc để huỷ).', 'warn');
+        log('· Nhấn tổ hợp phím mới (Esc để huỷ)…');
+      } else {
+        setHotkeyMsg('', '');
+      }
+    };
+    get('[data-hotkey-save]').onclick = () => {
+      var ctrl = !!get('[data-hk-ctrl]').checked;
+      var alt = !!get('[data-hk-alt]').checked;
+      var shift = !!get('[data-hk-shift]').checked;
+      var code = get('[data-hk-code]').value;
+      if (!STANDALONE_KEY_RE.test(code) && !ctrl && !alt && !shift) {
+        setHotkeyMsg('Chọn ít nhất 1 phím Ctrl/Alt/Shift hoặc dùng F2–F12 / Ins / Pause / `.', 'warn');
+        return;
+      }
+      UI.recordingHotkey = false;
+      saveHotkey({ ctrl, alt, shift, meta: false, code });
+      var msg = 'Đã lưu phím tắt: ' + formatHotkey(UI.hotkey);
+      setHotkeyMsg(msg, 'ok');
+      log('· ' + msg);
     };
     get('[data-hotkey-reset]').onclick = () => {
       UI.recordingHotkey = false;
       saveHotkey(DEFAULT_HOTKEY);
-      log('· Đã đặt lại phím tắt: ' + formatHotkey(UI.hotkey));
+      var msg = 'Đã đặt lại mặc định: ' + formatHotkey(UI.hotkey);
+      setHotkeyMsg(msg, 'ok');
+      log('· ' + msg);
     };
     get('[data-streamproof]').onchange = e => {
       setStreamproof(!!e.target.checked);
       log('· Streamproof: ' + (UI.streamproof ? 'BẬT (tự ẩn khi mất focus / PrintScreen / in PDF)' : 'TẮT'));
+    };
+    get('[data-print-nomargin]').onchange = e => {
+      UI.printNoMargin = !!e.target.checked;
+      lsSet('tio_print_nomargin', UI.printNoMargin ? '1' : '0');
+      ensurePrintStyle();
+      log('· Ẩn viền ngày giờ/URL khi in: ' + (UI.printNoMargin ? 'BẬT (@page margin: 0)' : 'TẮT (theo trình duyệt)'));
     };
 
     /* ---- bảng đáp án tự nhập (theo mã câu) ---- */
