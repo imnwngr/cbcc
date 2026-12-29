@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
-// @version      3.6.0
-// @description  Gộp 2 script: vượt cổng phòng chờ (lấy nội dung thật, thay tại chỗ, không F5) + panel tự giải QTI (Xem đáp án → chọn đáp án đúng → Gửi → Trang sau) + Gemini + mở câu hỏi ẩn. v3.6.0: gộp hook mạng trên unsafeWindow theo block hex, sửa retry/parseBank/bankForget/isScopeVisible/null guard, worker pool đa luồng, tối ưu chờ DOM & phản hồi nút Dừng.
+// @version      4.0
+// @description  Gộp 2 script: vượt cổng phòng chờ (lấy nội dung thật, thay tại chỗ, không F5) + panel tự giải QTI (Xem đáp án → chọn đáp án đúng → Gửi → Trang sau) + Gemini + mở câu hỏi ẩn. v4.0: gộp hook mạng trên unsafeWindow theo block hex, sửa retry/parseBank/bankForget/isScopeVisible/null guard, worker pool đa luồng, tối ưu chờ DOM & phản hồi nút Dừng.
 // @match        https://cbcc.binhdanhocvuso.gov.vn/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
@@ -940,31 +940,116 @@
     }
 
     // đợi edX lưu đáp án + render lại xong, tránh bấm Gửi vào bản HTML cũ
-    async function settleDom(w, maxMs = 360, quietMs = 80) {
-      const start = Date.now();
-      let last = null, lastChange = Date.now();
-      while (Date.now() - start < maxMs) {
-        if (!alive() || !QTI.auto) return false;
-        const ww = liveWrap(w) || w;
-        const shot = ww && ww.isConnected ? (ww.innerHTML.length + '|' + ww.innerText.length) : 'dead';
-        if (shot !== last) { last = shot; lastChange = Date.now(); }
-        if (Date.now() - lastChange > quietMs) return true;
-        await sleep(40);
-      }
-      return false;
-    }
+	async function settleDom(w, maxMs = 360, quietMs = 80, opts = null) {
+	  if (!w) return true;
+	  if (!alive() || !QTI.auto) return false;
 
-    async function waitServerSaved(hex, maxMs = 20000) {
-      const t0 = Date.now();
-      await sleep(50);
-      if (!netHasPending({ submitOnly: true, hex })) return true;
-      while (Date.now() - t0 < maxMs) {
-        if (!alive()) return false;
-        if (!netHasPending({ submitOnly: true, hex })) return true;
-        await sleep(45);
-      }
-      return false;
-    }
+	  const readyFn = opts && typeof opts.readyFn === 'function' ? opts.readyFn : null;
+	  const watchHex = opts && opts.hex ? opts.hex : '';
+	  const submitOnly = !!(opts && opts.submitOnly);
+
+	  const isReady = el => {
+		if (!readyFn) return false;
+		if (watchHex && netHasPending({ hex: watchHex, submitOnly })) return false;
+		try { return !!readyFn(el); } catch (e) { return false; }
+	  };
+
+	  let cur = liveWrap(w) || w;
+	  if (isReady(cur)) return true;
+
+	  const obsOpts = {
+		childList: true,
+		subtree: true,
+		attributes: true,
+		characterData: true,
+		attributeFilter: ['class', 'disabled', 'checked', 'aria-disabled', 'style']
+	  };
+
+	  return new Promise(resolve => {
+		const start = Date.now();
+		let settled = false;
+		let quietTid = null;
+		let maxTid = null;
+		let guardTid = null;
+
+		const finish = ok => {
+		  if (settled) return;
+		  settled = true;
+		  clearTimeout(quietTid);
+		  clearTimeout(maxTid);
+		  clearInterval(guardTid);
+		  mo.disconnect();
+		  resolve(ok);
+		};
+
+		const bumpQuiet = () => {
+		  if (isReady(cur)) { finish(true); return; }
+		  clearTimeout(quietTid);
+		  quietTid = setTimeout(() => {
+			if (!alive() || !QTI.auto) return finish(false);
+			const lw = cur.isConnected ? cur : liveWrap(cur);
+			if (lw && lw !== cur) {
+			  cur = lw;
+			  mo.disconnect();
+			  mo.observe(cur, obsOpts);
+			  bumpQuiet();
+			  return;
+			}
+			finish(true);
+		  }, quietMs);
+		};
+
+		const mo = new MutationObserver(() => {
+		  if (!alive() || !QTI.auto) return finish(false);
+		  bumpQuiet();
+		});
+
+		if (cur.isConnected) mo.observe(cur, obsOpts);
+		bumpQuiet();
+
+		maxTid = setTimeout(() => finish(false), maxMs);
+		guardTid = setInterval(() => {
+		  if (!alive() || !QTI.auto) return finish(false);
+		  if (Date.now() - start >= maxMs) return finish(false);
+		  if (!cur.isConnected) {
+			const lw = liveWrap(cur);
+			if (lw && lw !== cur) {
+			  cur = lw;
+			  mo.disconnect();
+			  mo.observe(cur, obsOpts);
+			  bumpQuiet();
+			}
+		  } else if (isReady(cur)) {
+			finish(true);
+		  }
+		}, 80);
+	  });
+	}
+
+
+	async function waitServerSaved(hex, maxMs = 20000, opts = {}) {
+		const startWait = Date.now();
+		const checkOpts = {
+			submitOnly: true,
+			hex,
+			strictHex: !!opts.strictHex,
+			since: opts.since || startWait
+		};
+
+		if (!netHasPending(checkOpts)) {
+			await sleep(30);
+			if (!netHasPending(checkOpts)) return true;
+		}
+
+		while (netHasPending(checkOpts)) {
+			if (!alive()) return false;
+			const left = maxMs - (Date.now() - startWait);
+			if (left <= 0) return false;
+			await waitNetChange(Math.min(left, 500));
+		}
+		return true;
+	}
+
 
     function isGroupDone(g) {
       if (!g) return false;
@@ -1012,17 +1097,25 @@
       const stopped = () => !alive() || !QTI.auto;
       if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
       w = liveWrap(w) || w;
-      const n = groups(w).length;
-      if (!n) return { ok: false, retryable: false, why: 'không thấy nhóm câu hỏi' };
+	  const hex = hashOf(w);
+	  let gs = groups(w);
+	  const n = gs.length;
+	  if (!n) return { ok: false, retryable: false, why: 'không thấy nhóm câu hỏi' };
 
-      const hex = hashOf(w);
+	  for (let gi = 0; gi < n; gi++) {
+		if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
+		if (!w.isConnected) {
+		  const lw = liveWrap(w);
+		  if (lw) { w = lw; gs = groups(w); }
+		}
+		let g = gs[gi];
+		if (!g || !g.isConnected) {
+		  const lw = liveWrap(w);
+		  if (lw) { w = lw; gs = groups(w); g = gs[gi]; }
+		}
+		if (!g) continue;
+		if (isGroupDone(g)) continue;
 
-      for (let gi = 0; gi < n; gi++) {
-        if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
-        w = liveWrap(w) || w;
-        let g = groups(w)[gi];
-        if (!g) continue;
-        if (isGroupDone(g)) continue;
 
         const liveGroup = () => {
           w = liveWrap(w) || w;
@@ -1770,24 +1863,44 @@
     /* ---------- tự mở khi video chèn thêm câu hỏi ẩn ---------- */
     if (CFG.watchHidden) {
       let timer = null;
-      watchMO = new MutationObserver(muts => {
-        let hit = false;
-        for (const m of muts) {
-          for (const n of m.addedNodes) {
-            if (n.nodeType !== 1) continue;
-            if ((n.matches && n.matches('.in-video-problem, .in-video-quiz-block, .problems-wrapper')) ||
-                (n.querySelector && n.querySelector('.in-video-problem, .problems-wrapper'))) { hit = true; break; }
-          }
-          if (hit) break;
-        }
-        if (!hit) return;
-        clearTimeout(timer);
-        timer = later(() => {
-          if (!CFG.expandVideo) return;
-          const n = expandHiddenQuestions({ pauseVideo: CFG.pauseVideo });
-          if (n) hiddenStatus('Đã tự mở ' + n + ' khung câu hỏi ẩn mới.');
-        }, 250);
-      });
+			let watchMaxTimer = null;
+			const WATCH_IGNORE_SEL = '#tio-gemini-panel, .problem, .wrapper-problem-response, .problem-progress, .notification';
+			const WATCH_TARGET_SEL = '.in-video-problem, .in-video-quiz-block, .problems-wrapper';
+
+			function scheduleExpand() {
+				const run = () => {
+					clearTimeout(timer); timer = null;
+					clearTimeout(watchMaxTimer); watchMaxTimer = null;
+					if (!alive() || !CFG.expandVideo) return;
+					const n = expandHiddenQuestions({ pauseVideo: CFG.pauseVideo });
+					if (n) hiddenStatus('Đã tự mở ' + n + ' khung câu hỏi ẩn mới.');
+				};
+				clearTimeout(timer);
+				timer = later(run, 100);
+				if (!watchMaxTimer) watchMaxTimer = later(run, 400);
+			}
+
+			watchMO = new MutationObserver(muts => {
+				if (!CFG.expandVideo) return;
+				let hit = false;
+				for (const m of muts) {
+					if (!m.addedNodes.length) continue;
+					const tgt = m.target;
+					if (tgt && tgt.nodeType === 1 && tgt.closest && tgt.closest(WATCH_IGNORE_SEL)) continue;
+					for (const n of m.addedNodes) {
+						if (n.nodeType !== 1) continue;
+						if (n.dataset && n.dataset.tioRevealed === '1') continue;
+						if (n.matches && n.matches(WATCH_TARGET_SEL)) { hit = true; break; }
+						if (n.childElementCount > 0 && n.querySelector && n.querySelector('.in-video-problem, .problems-wrapper')) {
+							hit = true; break;
+						}
+					}
+					if (hit) break;
+				}
+				if (!hit) return;
+				scheduleExpand();
+			});
+
       watchMO.observe(document.body, { childList: true, subtree: true });
     }
 
