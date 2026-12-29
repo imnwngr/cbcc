@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
-// @version      4.1
-// @description  Gộp 2 script: vượt cổng phòng chờ (lấy nội dung thật, thay tại chỗ, không F5) + panel tự giải QTI (Xem đáp án → chọn đáp án đúng → Gửi → Trang sau) + Gemini + mở câu hỏi ẩn. v4.1: gộp hook mạng trên unsafeWindow theo block hex, sửa retry/parseBank/bankForget/isScopeVisible/null guard, worker pool đa luồng, tối ưu chờ DOM & phản hồi nút Dừng.
+// @version      4.2
+// @description  Gộp 2 script: vượt cổng phòng chờ + panel tự giải QTI (Xem đáp án → chọn đáp án đúng → Gửi → Trang sau) + Gemini + mở câu hỏi ẩn + tải chứng chỉ PDF không dính menu. v4.2: bỏ nút × và nút nổi Tio gate/Tio Quiz, tích hợp vào menu thiết kế lại, thêm cài đặt phím tắt ẩn/hiện, @media print & chế độ Streamproof (phía trình duyệt).
 // @match        https://cbcc.binhdanhocvuso.gov.vn/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
+// @grant        GM_registerMenuCommand
 // @grant        unsafeWindow
 // @connect      generativelanguage.googleapis.com
 // ==/UserScript==
@@ -842,9 +843,10 @@
     document.close();
     installHooks();
     setTimeout(function () {
-      mountBadge();
+      ensureStyles();
+      UI.spHiddenTab = !!document.hidden;
       if (isQueuePage()) startAuto();
-      else setBadge('Tio gate ✅', '#111');
+      else setGateStatus('Tio gate ✅', '#22c55e');
       bootQuiz(true);
     }, 220);
   }
@@ -854,11 +856,11 @@
   function go(url) {
     if (S.busy) return;
     S.busy = true;
-    setBadge('⏳ đang lấy trang…', '#f59e0b');
+    setGateStatus('⏳ đang lấy trang…', '#f59e0b');
 
     fetchPage(url).then(function (res) {
       if (!res.ok || !res.html) {
-        setBadge('⛔️ cổng chặn (' + (res.status || 'lỗi') + ')', '#ef4444');
+        setGateStatus('⛔️ cổng chặn (' + (res.status || 'lỗi') + ')', '#ef4444');
         location.href = url;
         return;
       }
@@ -866,19 +868,19 @@
       var finalUrl = res.url || url;
       try {
         if (new URL(finalUrl, location.href).origin !== location.origin) {
-          setBadge('↪️ chuyển hướng ra ngoài', '#f59e0b');
+          setGateStatus('↪️ chuyển hướng ra ngoài', '#f59e0b');
           location.href = finalUrl;
           return;
         }
       } catch (e) {}
 
       if (isQueueHtml(res.html)) {
-        setBadge('⛔️ cổng đang chặn → trang chờ', '#ef4444');
+        setGateStatus('⛔️ cổng đang chặn → trang chờ', '#ef4444');
         location.href = url;
         return;
       }
 
-      setBadge('✅ đã vào trang', '#16a34a');
+      setGateStatus('✅ đã vào trang', '#16a34a');
       swap(res.html, finalUrl);
     }).finally(function () {
       S.busy = false;
@@ -902,7 +904,7 @@
 
     var a = closestAnchor(e.target);
     if (!a) return;
-    if (a.closest && a.closest('#tio-gemini-panel, #tio-gate-badge')) return;
+    if (a.closest && a.closest('#tio-gemini-panel')) return;
     if (a.target && a.target !== '_self') return;
     if (a.hasAttribute('download')) return;
 
@@ -934,7 +936,7 @@
   function startAuto() {
     if (!GATE_CFG.autoRetry || S.timer) return;
     if (!isQueuePage()) return;
-    setBadge('⏳ đang chờ cổng · tự thử lại mỗi ' + fmtInterval(GATE_CFG.retryEvery), '#f59e0b');
+    setGateStatus('⏳ đang chờ cổng · tự thử lại mỗi ' + fmtInterval(GATE_CFG.retryEvery), '#f59e0b');
 
     S.timer = setInterval(function () {
       if (!GATE_CFG.autoRetry) { stopAutoTimer(); return; }
@@ -944,77 +946,71 @@
         if (!GATE_CFG.autoRetry) return;
         if (res.ok && res.html && !isQueueHtml(res.html)) {
           stopAutoTimer();
-          setBadge('✅ cổng mở · vào nội dung', '#16a34a');
+          setGateStatus('✅ cổng mở · vào nội dung', '#16a34a');
           swap(res.html, location.href);
         }
       }).finally(function () { S.busy = false; });
     }, GATE_CFG.retryEvery);
   }
 
-  /* ---------------- badge ---------------- */
+  /* ---------------- trạng thái cổng (hiển thị trong menu) ---------------- */
 
-  function mountBadge() {
-    if (!GATE_CFG.badge || !document.documentElement) return null;
-    var el = document.getElementById('tio-gate-badge');
-    if (el) return el;
-
-    el = document.createElement('div');
-    el.id = 'tio-gate-badge';
-    el.textContent = 'Tio gate';
-    el.title = 'Bấm để bật/tắt tự thử lại khi cổng đang chờ';
-    el.style.cssText = [
-      'position:fixed', 'left:12px', 'bottom:12px',
-      'z-index:2147483647', 'background:#111', 'color:#fff',
-      'font:12px/1.4 system-ui,sans-serif', 'padding:6px 10px',
-      'border-radius:999px', 'box-shadow:0 2px 10px rgba(0,0,0,.35)',
-      'cursor:pointer', 'opacity:.92', 'user-select:none',
-      'max-width:60vw', 'white-space:nowrap', 'overflow:hidden',
-      'text-overflow:ellipsis'
-    ].join(';');
-
-    el.addEventListener('click', function () {
-      if (GATE_CFG.autoRetry) {
-        GATE_CFG.autoRetry = false;
-        stopAutoTimer();
-        setBadge('⏸️ tự thử lại: TẮT', '#6b7280');
-      } else {
-        GATE_CFG.autoRetry = true;
-        setBadge('▶️ tự thử lại: BẬT', '#2563eb');
-        if (isQueuePage()) startAuto();
-      }
-    });
-
-    document.documentElement.appendChild(el);
-    return el;
+  function syncGateUI() {
+    var gs = document.querySelector('#tio-gemini-panel [data-gate-status]');
+    if (gs) gs.textContent = 'Cổng: ' + GATE_STATE.text;
+    var dot = document.querySelector('#tio-gemini-panel [data-gate-dot]');
+    if (dot) dot.style.background = GATE_STATE.color || '#64748b';
+    var btn = document.querySelector('#tio-gemini-panel [data-gate-toggle]');
+    if (btn) {
+      btn.textContent = GATE_CFG.autoRetry ? 'Tự thử lại: BẬT' : 'Tự thử lại: TẮT';
+      btn.style.borderColor = GATE_CFG.autoRetry ? 'rgba(52, 211, 153, 0.5)' : 'rgba(148, 163, 184, 0.25)';
+      btn.style.background = GATE_CFG.autoRetry ? 'rgba(16, 185, 129, 0.2)' : 'rgba(51, 65, 85, 0.65)';
+      btn.style.color = GATE_CFG.autoRetry ? '#a7f3d0' : '#cbd5e1';
+    }
   }
 
-  function setBadge(text, color) {
-    if (!GATE_CFG.badge) return;
-    var el = document.getElementById('tio-gate-badge');
-    if (!el) el = mountBadge();
-    if (!el) return;
-    el.textContent = text;
-    if (color) el.style.background = color;
-    var gs = document.querySelector('[data-gate-status]');
-    if (gs) gs.textContent = 'Cổng: ' + text;
+  function setGateStatus(text, color) {
+    GATE_STATE.text = String(text || '');
+    if (color) GATE_STATE.color = color;
+    syncGateUI();
+  }
+
+  function toggleGateAutoRetry() {
+    if (GATE_CFG.autoRetry) {
+      GATE_CFG.autoRetry = false;
+      stopAutoTimer();
+      setGateStatus('⏸️ tự thử lại: TẮT', '#64748b');
+    } else {
+      GATE_CFG.autoRetry = true;
+      setGateStatus('▶️ tự thử lại: BẬT', '#3b82f6');
+      if (isQueuePage()) startAuto();
+    }
+  }
+
+  function retryGateNow() {
+    setGateStatus('⏳ đang kiểm tra cổng…', '#f59e0b');
+    fetchPage(location.href).then(function (res) {
+      if (res.ok && res.html && !isQueueHtml(res.html)) { swap(res.html, location.href); }
+      else { setGateStatus('⛔️ cổng chưa mở', '#ef4444'); }
+    });
   }
 
   /* ---------------- khởi động ---------------- */
 
   installHooks();
+  installGlobalUIListeners();
 
   W.__tioGo = function (p) { go(new URL(p, location.href).href); };
-  W.__tioRetry = function () {
-    fetchPage(location.href).then(function (res) {
-      if (res.ok && res.html && !isQueueHtml(res.html)) { swap(res.html, location.href); }
-      else { setBadge('⛔️ cổng chưa mở', '#ef4444'); }
-    });
-  };
+  W.__tioRetry = retryGateNow;
+  W.__tioToggleMenu = togglePanel;
+  W.__tioShowMenu = function () { setPanelHidden(false); };
+  W.__tioHideMenu = function () { setPanelHidden(true); };
+  W.__tioPrintCert = printCertificate;
 
   function boot() {
-    mountBadge();
+    ensureStyles();
     if (isQueuePage()) { startAuto(); }
-    else { setBadge('Tio gate ✅', '#111'); }
+    else { setGateStatus('Tio gate ✅', '#22c55e'); }
     setTimeout(function () { bootQuiz(false); }, 0);
   }
 
@@ -1050,9 +1046,7 @@
       }
       try {
         quizInst = createQuiz();
-        var bd = document.getElementById('tio-gate-badge');
-        var gs = document.querySelector('[data-gate-status]');
-        if (bd && gs) gs.textContent = 'Cổng: ' + bd.textContent;
+        syncGateUI();
       } catch (e) { quizInst = null; }
     };
     start();
@@ -2049,58 +2043,97 @@
     }
     /* ------------------------------------------------------------ */
 
+    ensureStyles();
+
     const panel = document.createElement('div');
     panel.id = ID;
-    panel.style.cssText = 'position:fixed;right:14px;bottom:60px;z-index:2147483000;width:340px;max-width:94vw;padding:14px;background:#172033;color:#f1f5f9;border:1px solid #475569;border-radius:12px;font:14px/1.45 Arial,sans-serif;box-shadow:0 8px 30px #0005';
+    panel.setAttribute('data-tio-ui', '1');
     panel.innerHTML =
-      '<div style="display:flex;justify-content:space-between;align-items:center"><b>Tio Quiz · QTI</b><button data-close aria-label="Đóng">×</button></div>' +
-      '<p style="margin:8px 0">Tự động: bấm <b>Xem đáp án</b> → chọn đáp án được đánh dấu → <b>Gửi</b> → <b>Trang sau</b> → lặp lại.</p>' +
-      '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input data-expand type="checkbox" checked style="width:auto;margin:0"> Mở câu hỏi ẩn trong video</label>' +
-      '<label style="display:flex;align-items:center;gap:6px;margin:6px 0"><input data-skip type="checkbox" checked style="width:auto;margin:0"> Trang không có câu hỏi vẫn bấm Trang sau</label>' +
-      '<label style="display:flex;align-items:center;gap:6px;margin:6px 0">Số luồng <input data-threads type="number" min="1" max="96" step="1" style="width:auto;margin:0 0 0 auto"></label>' +
-      '<details style="margin-top:8px"><summary style="cursor:pointer">Bảng đáp án tự nhập (theo mã câu)</summary>' +
-        '<label style="display:flex;align-items:center;gap:6px;margin:4px 0"><input data-sheetmode type="checkbox" style="width:auto;margin:0"> Dùng bảng đáp án khi chạy tự động</label>' +
-        '<textarea data-sheet rows="4" placeholder="afe457:A&#10;ef0cd2:B&#10;3028c6:AC&#10;afe457#2:B" style="display:block;width:100%;box-sizing:border-box;margin:3px 0 8px;padding:7px;border-radius:6px;border:1px solid #64748b;background:#0f172a;color:#f1f5f9;font:12px/1.4 monospace"></textarea>' +
-        '<div style="display:flex;gap:8px;flex-wrap:wrap"><button data-copy-q>Copy câu hỏi + prompt</button><button data-sheet-apply>Điền + Gửi</button><button data-sheet-clear>Xoá bảng</button></div>' +
-        '<div data-sheet-info style="margin-top:6px;font-size:12px;opacity:.85"></div>' +
-      '</details>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">' +
-        '<button data-auto>▶ Tự động</button><button data-stop disabled>Dừng</button>' +
-        '<button data-expand-now>Mở câu hỏi ẩn</button><button data-diag>Chẩn đoán</button>' +
+      '<div class="tio-head">' +
+        '<div class="tio-brand">' +
+          '<span class="tio-title">Tio Quiz · QTI</span>' +
+          '<span class="tio-ver">v4.2</span>' +
+        '</div>' +
+        '<div class="tio-badges">' +
+          '<span class="tio-chip tio-chip-sp" data-sp-badge title="Streamproof đang bật" style="display:none">SP</span>' +
+          '<span class="tio-chip" data-hotkey-chip title="Phím tắt ẩn/hiện menu"></span>' +
+        '</div>' +
       '</div>' +
-      '<details style="margin-top:10px"><summary style="cursor:pointer">Gemini (không bắt buộc)</summary>' +
-        '<label>Gemini API key<input data-key type="password" autocomplete="off" placeholder="Nhập key trong phiên này"></label>' +
-        '<label>Model<input data-model list="tio-model-list" value="gemini-helium" autocomplete="off" placeholder="tên model Gemini"></label>' +
-        '<datalist id="tio-model-list"><option value="gemini-helium"></option><option value="gemini-3.8-flash"></option><option value="gemini-3.5-flash-lite"></option></datalist>' +
-        '<div style="display:flex;gap:8px"><button data-run>Chọn bằng Gemini</button><button data-gstop disabled>Dừng Gemini</button></div>' +
-      '</details>' +
-      '<div data-gate-status style="margin-top:6px;font-size:12px;opacity:.85"></div>' +
-      '<div data-hidden-status style="margin-top:6px;font-size:12px;opacity:.8"></div>' +
-      '<div data-status role="status" style="margin-top:8px;white-space:pre-wrap;font-size:12px"></div>';
-    for (const el of all('input:not([type="checkbox"]), select', panel)) {
-      el.style.cssText = 'display:block;width:100%;box-sizing:border-box;margin:3px 0 8px;padding:7px;border-radius:6px;border:1px solid #64748b;background:#0f172a;color:#f1f5f9';
-    }
-    for (const el of all('button', panel)) {
-      el.style.cssText = 'padding:7px 10px;border-radius:6px;border:1px solid #64748b;background:#263b5a;color:white;cursor:pointer';
-    }
+      '<div class="tio-body">' +
+        '<p class="tio-sub">Xem đáp án → chọn đáp án đúng → Gửi → Trang sau (lặp lại).</p>' +
+        '<div class="tio-grid2">' +
+          '<button type="button" class="tio-btn tio-btn-primary" data-auto>▶ Tự động</button>' +
+          '<button type="button" class="tio-btn tio-btn-danger" data-stop disabled>■ Dừng</button>' +
+          '<button type="button" class="tio-btn" data-expand-now>Mở câu hỏi ẩn</button>' +
+          '<button type="button" class="tio-btn" data-diag>Chẩn đoán</button>' +
+        '</div>' +
+        '<button type="button" class="tio-btn tio-btn-cert" data-print-cert>📄 Tải chứng chỉ (PDF)</button>' +
+        '<div class="tio-card">' +
+          '<div class="tio-card-title">Thiết lập nhanh</div>' +
+          '<label class="tio-lbl"><span>Mở câu hỏi ẩn trong video</span><span class="tio-switch"><input data-expand type="checkbox" checked><span class="tio-slider"></span></span></label>' +
+          '<label class="tio-lbl"><span>Bỏ qua trang không có câu hỏi</span><span class="tio-switch"><input data-skip type="checkbox" checked><span class="tio-slider"></span></span></label>' +
+          '<label class="tio-lbl"><span>Số luồng (1–96)</span><input class="tio-input tio-num" data-threads type="number" min="1" max="96" step="1"></label>' +
+        '</div>' +
+        '<div class="tio-card">' +
+          '<div class="tio-card-title">Cổng phòng chờ · Tio gate</div>' +
+          '<div class="tio-row-left">' +
+            '<span class="tio-gate-dot" data-gate-dot></span>' +
+            '<span class="tio-gate-txt" data-gate-status>Cổng: Tio gate</span>' +
+          '</div>' +
+          '<div class="tio-grid2">' +
+            '<button type="button" class="tio-btn tio-btn-sm" data-gate-toggle>Tự thử lại: BẬT</button>' +
+            '<button type="button" class="tio-btn tio-btn-sm" data-gate-retry>Thử lại ngay</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="tio-card">' +
+          '<div class="tio-card-title">Hiển thị &amp; Riêng tư</div>' +
+          '<div class="tio-row">' +
+            '<span style="font-size:12.5px;color:#e2e8f0;font-weight:500">Phím tắt ẩn/hiện</span>' +
+            '<div class="tio-flex" style="flex-wrap:nowrap">' +
+              '<button type="button" class="tio-btn tio-btn-hk" data-hotkey-btn title="Bấm rồi nhấn tổ hợp phím mới"></button>' +
+              '<button type="button" class="tio-btn tio-btn-sm" data-hotkey-reset title="Đặt lại mặc định (Alt + Shift + H)">↺</button>' +
+            '</div>' +
+          '</div>' +
+          '<label class="tio-lbl"><span>Chế độ Streamproof</span><span class="tio-switch tio-switch-cyan"><input data-streamproof type="checkbox"><span class="tio-slider"></span></span></label>' +
+          '<p class="tio-hint">Tự ẩn khi mất focus, PrintScreen &amp; in PDF. Trình duyệt không chặn được OBS/OS quay trực tiếp lúc tab đang mở.</p>' +
+        '</div>' +
+        '<details class="tio-details">' +
+          '<summary>Bảng đáp án tự nhập (theo mã câu)</summary>' +
+          '<div class="tio-details-body">' +
+            '<label class="tio-lbl"><span>Dùng bảng đáp án khi tự động</span><span class="tio-switch"><input data-sheetmode type="checkbox"><span class="tio-slider"></span></span></label>' +
+            '<textarea class="tio-textarea" data-sheet rows="3" placeholder="afe457:A&#10;ef0cd2:B&#10;3028c6:AC&#10;afe457#2:B"></textarea>' +
+            '<div class="tio-flex">' +
+              '<button type="button" class="tio-btn tio-btn-sm" data-copy-q>Copy + prompt</button>' +
+              '<button type="button" class="tio-btn tio-btn-sm tio-btn-primary" data-sheet-apply>Điền + Gửi</button>' +
+              '<button type="button" class="tio-btn tio-btn-sm" data-sheet-clear>Xoá bảng</button>' +
+            '</div>' +
+            '<div class="tio-hint" data-sheet-info></div>' +
+          '</div>' +
+        '</details>' +
+        '<details class="tio-details">' +
+          '<summary>Gemini (không bắt buộc)</summary>' +
+          '<div class="tio-details-body">' +
+            '<label class="tio-field-lbl">Gemini API key<input class="tio-input" data-key type="password" autocomplete="off" placeholder="Nhập key trong phiên này"></label>' +
+            '<label class="tio-field-lbl">Model<input class="tio-input" data-model list="tio-model-list" value="gemini-helium" autocomplete="off" placeholder="tên model Gemini"></label>' +
+            '<datalist id="tio-model-list"><option value="gemini-helium"></option><option value="gemini-3.8-flash"></option><option value="gemini-3.5-flash-lite"></option></datalist>' +
+            '<div class="tio-grid2">' +
+              '<button type="button" class="tio-btn tio-btn-sm" data-run>Chọn bằng Gemini</button>' +
+              '<button type="button" class="tio-btn tio-btn-sm tio-btn-danger" data-gstop disabled>Dừng Gemini</button>' +
+            '</div>' +
+          '</div>' +
+        '</details>' +
+      '</div>' +
+      '<div class="tio-foot">' +
+        '<div class="tio-hidden-note" data-hidden-status></div>' +
+        '<div class="tio-log" data-status role="status"></div>' +
+      '</div>';
     document.body.appendChild(panel);
 
-    /* ---- nút bật/tắt ẩn hiện panel ---- */
-    const tog = document.createElement('button');
-    tog.id = 'tio-gemini-toggle';
-    tog.textContent = 'Tio Quiz ▼';
-    tog.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483001;padding:6px 12px;border-radius:999px;border:1px solid #475569;background:#172033;color:#f1f5f9;font:12px Arial,sans-serif;cursor:pointer;box-shadow:0 4px 14px #0006';
-    document.body.appendChild(tog);
-    const applyHidden = h => {
-      panel.style.display = h ? 'none' : '';
-      tog.textContent = h ? 'Tio Quiz ▲' : 'Tio Quiz ▼';
-      ssSet('tio_panel_hidden', h ? '1' : '0');
-    };
-    tog.onclick = () => applyHidden(panel.style.display !== 'none');
-    if (ssGet('tio_panel_hidden') === '1') applyHidden(true);
-
     const get = s => panel.querySelector(s);
-    get('[data-threads]').style.cssText = 'width:64px;margin:0;padding:4px 6px;border-radius:6px;border:1px solid #64748b;background:#0f172a;color:#f1f5f9;display:inline-block';
+    syncPanelVisibility();
+    syncGateUI();
+    syncHotkeyUI();
+    syncStreamproofUI();
 
     const logLines = [];
     const status = msg => {
@@ -2115,6 +2148,7 @@
       get('[data-status]').textContent = logLines.join('\n');
     };
     const hiddenStatus = msg => { get('[data-hidden-status]').textContent = msg; };
+    UI.activeLog = log;
     let controller = null;
 
     const autoBtn = get('[data-auto]');
@@ -2161,6 +2195,23 @@
     get('[data-expand-now]').onclick = () => {
       const n = expandHiddenQuestions({ force: true, pauseVideo: CFG.pauseVideo });
       hiddenStatus(n ? 'Đã mở ' + n + ' khung câu hỏi ẩn.' : 'Không có khung câu hỏi ẩn nào chưa mở.');
+    };
+    get('[data-print-cert]').onclick = printCertificate;
+    get('[data-gate-toggle]').onclick = toggleGateAutoRetry;
+    get('[data-gate-retry]').onclick = retryGateNow;
+    get('[data-hotkey-btn]').onclick = () => {
+      UI.recordingHotkey = !UI.recordingHotkey;
+      syncHotkeyUI();
+      if (UI.recordingHotkey) log('· Nhấn tổ hợp phím mới (Esc để huỷ)…');
+    };
+    get('[data-hotkey-reset]').onclick = () => {
+      UI.recordingHotkey = false;
+      saveHotkey(DEFAULT_HOTKEY);
+      log('· Đã đặt lại phím tắt: ' + formatHotkey(UI.hotkey));
+    };
+    get('[data-streamproof]').onchange = e => {
+      setStreamproof(!!e.target.checked);
+      log('· Streamproof: ' + (UI.streamproof ? 'BẬT (tự ẩn khi mất focus / PrintScreen / in PDF)' : 'TẮT'));
     };
 
     /* ---- bảng đáp án tự nhập (theo mã câu) ---- */
@@ -2353,14 +2404,6 @@
     }
 
     get('[data-gstop]').onclick = () => controller?.abort();
-    get('[data-close]').onclick = () => {
-      controller?.abort();
-      QTI.auto = false;
-      ssDel(SKEY_AUTO);
-      get('[data-key]').value = '';
-      panel.remove();
-      tog.remove();
-    };
     get('[data-run]').onclick = async () => {
       if (controller) return;
       const key = get('[data-key]').value.trim(), model = get('[data-model]').value.trim();
@@ -2411,7 +2454,7 @@
     if (CFG.watchHidden) {
       let timer = null;
 			let watchMaxTimer = null;
-			const WATCH_IGNORE_SEL = '#tio-gemini-panel, .problem, .wrapper-problem-response, .problem-progress, .notification';
+			const WATCH_IGNORE_SEL = '#tio-gemini-panel, #tio-ui-style, #tio-print-hide, .problem, .wrapper-problem-response, .problem-progress, .notification';
 			const WATCH_TARGET_SEL = '.in-video-problem, .in-video-quiz-block, .problems-wrapper';
 
 			function scheduleExpand() {
@@ -2474,12 +2517,13 @@
       destroy() {
         GEN++;
         QTI.auto = false;
+        UI.recordingHotkey = false;
+        if (UI.activeLog === log) UI.activeLog = null;
         try { controller?.abort(); } catch (e) {}
         try { watchMO && watchMO.disconnect(); } catch (e) {}
         for (const t of timers) { try { clearTimeout(t); } catch (e) {} }
         timers.clear();
         try { panel.remove(); } catch (e) {}
-        try { tog.remove(); } catch (e) {}
       }
     };
   }
