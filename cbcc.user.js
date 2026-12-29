@@ -26,12 +26,50 @@
   function ssDel(key) { try { sessionStorage.removeItem(key); } catch (e) {} }
 
   /* ===== theo dõi request edX hợp nhất trên unsafeWindow (Gửi bài / lưu đáp án / xem đáp án) ===== */
-  const NET = {
-    active: new Set(),
-    last: 0,
-    lastByHex: new Map(),
-    lastSubmitDone: 0
-  };
+	const STATIC_EXT_RE = /\.(?:js|mjs|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|mp4|webm|m3u8|ts|vtt|srt)(?:[?#]|$)/i;
+
+	const NET = {
+		active: new Set(),
+		activeByHex: new Map(),
+		activeUnknown: new Set(),
+		waiters: new Set(),
+		last: 0,
+		lastPrune: 0,
+		lastByHex: new Map(),
+		lastSubmitByHex: new Map(),
+		lastSubmitDone: 0
+	};
+
+	function notifyNetWaiters() {
+		if (!NET.waiters.size) return;
+		for (const fn of Array.from(NET.waiters)) fn();
+	}
+
+	function dropNetRec(rec) {
+		NET.active.delete(rec);
+		if (rec.hex) {
+			const s = NET.activeByHex.get(rec.hex);
+			if (s) {
+				s.delete(rec);
+				if (!s.size) NET.activeByHex.delete(rec.hex);
+			}
+		} else {
+			NET.activeUnknown.delete(rec);
+		}
+	}
+
+	function waitNetChange(timeoutMs) {
+		return new Promise(resolve => {
+			const done = () => {
+				clearTimeout(tid);
+				NET.waiters.delete(done);
+				resolve();
+			};
+			const tid = setTimeout(done, timeoutMs);
+			NET.waiters.add(done);
+		});
+	}
+
   const NET_STALE_MS = 30000;
 
   function decodeSafe(s) {
@@ -41,22 +79,50 @@
     const m = decodeSafe(str).match(/(?:block@|problem_)([0-9a-f]{8,})/i);
     return m ? m[1].toLowerCase() : '';
   }
-  function pruneNet() {
-    const now = Date.now();
-    for (const r of Array.from(NET.active)) {
-      if (now - r.t0 > NET_STALE_MS) NET.active.delete(r);
-    }
-  }
-  function netHasPending(opts) {
-    pruneNet();
-    const o = opts || {};
-    for (const r of NET.active) {
-      if (o.submitOnly && !r.isSubmit) continue;
-      if (o.hex && r.hex && r.hex !== o.hex) continue;
-      return true;
-    }
-    return false;
-  }
+	function pruneNet(force = false) {
+		const now = Date.now();
+		if (!force && now - NET.lastPrune < 400) return;
+		NET.lastPrune = now;
+		let removed = false;
+		for (const r of NET.active) {
+			if (now - r.t0 > NET_STALE_MS) {
+				dropNetRec(r);
+				removed = true;
+			}
+		}
+		if (removed) notifyNetWaiters();
+	}
+	function netHasPending(opts) {
+		pruneNet();
+		const o = opts || {};
+		const hex = o.hex || '';
+		const submitOnly = !!o.submitOnly;
+
+		if (hex) {
+			const s = NET.activeByHex.get(hex);
+			if (s) {
+				for (const r of s) {
+					if (!submitOnly || r.isSubmit) return true;
+				}
+			}
+			if (o.strictHex) return false;
+			if (o.since && submitOnly && (NET.lastSubmitByHex.get(hex) || 0) >= o.since) return false;
+			const cutoff = o.since ? o.since - 250 : 0;
+			for (const r of NET.activeUnknown) {
+				if (submitOnly && !r.isSubmit) continue;
+				if (cutoff && r.t0 < cutoff) continue;
+				return true;
+			}
+			return false;
+		}
+
+		for (const r of NET.active) {
+			if (submitOnly && !r.isSubmit) continue;
+			return true;
+		}
+		return false;
+	}
+
   function netLastDone(hex) {
     if (hex && NET.lastByHex.has(hex)) return NET.lastByHex.get(hex);
     return NET.last;
@@ -67,28 +133,51 @@
     const TRACK_RE = /xmodule_handler|problem_check|problem_save|problem_reset|showanswer|problem_show|\/submit\b/i;
     const SUBMIT_RE = /problem_(check|reset)|\/submit\b/i;
 
-    function startTrack(url) {
-      const u = String(url || '');
-      if (!TRACK_RE.test(u)) return null;
-      const rec = {
-        url: u,
-        hex: extractBlockHex(u),
-        isSubmit: SUBMIT_RE.test(u),
-        t0: Date.now()
-      };
-      NET.active.add(rec);
-      NET.last = rec.t0;
-      return rec;
-    }
-    function endTrack(rec) {
-      if (!rec || rec.done) return;
-      rec.done = true;
-      NET.active.delete(rec);
-      const now = Date.now();
-      NET.last = now;
-      if (rec.hex) NET.lastByHex.set(rec.hex, now);
-      if (rec.isSubmit) NET.lastSubmitDone = now;
-    }
+	function startTrack(url) {
+		const u = typeof url === 'string' ? url : String(url || '');
+		if (!u || u.length < 6 || u.startsWith('data:') || u.startsWith('blob:')) return null;
+
+		const lu = u.toLowerCase();
+		if (
+			lu.indexOf('problem') === -1 &&
+			lu.indexOf('xmodule_handler') === -1 &&
+			lu.indexOf('showanswer') === -1 &&
+			lu.indexOf('/submit') === -1
+		) return null;
+
+		if (STATIC_EXT_RE.test(u) || !TRACK_RE.test(u)) return null;
+
+		const rec = {
+			url: u,
+			hex: extractBlockHex(u),
+			isSubmit: SUBMIT_RE.test(u),
+			t0: Date.now()
+		};
+		NET.active.add(rec);
+		if (rec.hex) {
+			let s = NET.activeByHex.get(rec.hex);
+			if (!s) { s = new Set(); NET.activeByHex.set(rec.hex, s); }
+			s.add(rec);
+		} else {
+			NET.activeUnknown.add(rec);
+		}
+		return rec;
+	}
+
+	function endTrack(rec) {
+		if (!rec || rec.done) return;
+		rec.done = true;
+		dropNetRec(rec);
+		const now = Date.now();
+		NET.last = now;
+		if (rec.hex) {
+			NET.lastByHex.set(rec.hex, now);
+			if (rec.isSubmit) NET.lastSubmitByHex.set(rec.hex, now);
+		}
+		if (rec.isSubmit) NET.lastSubmitDone = now;
+		notifyNetWaiters();
+	}
+
 
     try {
       const X = W.XMLHttpRequest && W.XMLHttpRequest.prototype;
