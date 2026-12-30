@@ -263,7 +263,6 @@
     activeTab: ssGet('tio_active_tab') || 'main',
     streamproof: lsGet('tio_streamproof', '0') === '1',
     printing: false,
-    spBlur: false,
     spHiddenTab: false,
     spShot: false,
     spShotTimer: null,
@@ -552,7 +551,7 @@
   function syncPanelVisibility() {
     var p = document.getElementById('tio-gemini-panel');
     if (!p) return;
-    var spActive = UI.streamproof && (UI.spBlur || UI.spHiddenTab || UI.spShot || UI.spCaptureCount > 0);
+    var spActive = UI.streamproof && (UI.spHiddenTab || UI.spShot || UI.spCaptureCount > 0);
     var hide = UI.hidden || UI.printing || spActive;
     if (hide) p.style.setProperty('display', 'none', 'important');
     else p.style.removeProperty('display');
@@ -580,7 +579,6 @@
     UI.streamproof = !!on;
     lsSet('tio_streamproof', UI.streamproof ? '1' : '0');
     if (!UI.streamproof) {
-      UI.spBlur = false;
       UI.spHiddenTab = false;
       UI.spShot = false;
       if (UI.spShotTimer) { clearTimeout(UI.spShotTimer); UI.spShotTimer = null; }
@@ -898,21 +896,14 @@
     if (UI.listenersInstalled) return;
     UI.listenersInstalled = true;
 
-    W.addEventListener('blur', function () {
-      if (!UI.streamproof) return;
-      UI.spBlur = true;
+    // Only a hidden document counts as a tab switch. Ignore focus changes.
+    function syncTabVisibility() {
+      UI.spHiddenTab = UI.streamproof && document.hidden;
       syncPanelVisibility();
-    }, true);
-    W.addEventListener('focus', function () {
-      UI.spBlur = false;
-      UI.spHiddenTab = !!document.hidden;
-      syncPanelVisibility();
-    }, true);
-    W.addEventListener('visibilitychange', function () {
-      if (!UI.streamproof) return;
-      UI.spHiddenTab = !!document.hidden;
-      syncPanelVisibility();
-    }, true);
+    }
+    document.addEventListener('visibilitychange', syncTabVisibility);
+    W.addEventListener('pageshow', syncTabVisibility);
+    syncTabVisibility();
 
     W.addEventListener('beforeprint', function () {
       ensurePrintStyle();
@@ -2353,7 +2344,7 @@
     });
     get('[data-streamproof]').onchange = e => {
       setStreamproof(!!e.target.checked);
-      log('· Streamproof: ' + (UI.streamproof ? 'BẬT (tự ẩn khi mất focus / PrintScreen / in PDF)' : 'TẮT'));
+      log('· Streamproof: ' + (UI.streamproof ? 'BẬT (tự ẩn khi chuyển tab / PrintScreen)' : 'TẮT'));
     };
 
     /* ---- bảng đáp án tự nhập (theo mã câu) ---- */
