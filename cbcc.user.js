@@ -2299,7 +2299,13 @@
             '<div class="tio-card-title">Gemini · <a style="color:#93c5fd" href="https://aistudio.google.com/app/api-keys" target="_blank" rel="noopener noreferrer">Lấy API key ↗</a></div>' +
             '<div class="tio-grid2"><button type="button" class="tio-btn tio-btn-sm" data-key>Lưu / đổi khóa</button><button type="button" class="tio-btn tio-btn-sm" data-forget>Xóa khóa</button></div>' +
             '<p class="tio-hint" data-key-note></p>' +
-            '<label class="tio-field-lbl">Model<input class="tio-input" data-model autocomplete="off" placeholder="gemini-3.5-flash"></label>' +
+            '<label class="tio-field-lbl">Model Gemini<select class="tio-input" data-model-list>' +
+              '<option value="gemini-helium">Gemini Helium</option>' +
+              '<option value="gemini-4-hydrogen">Gemini Hydrogen</option>' +
+              '<option value="gemini-3.8-flash">Gemini 3.8 Flash</option>' +
+              '<option value="">Nhập model khác…</option>' +
+            '</select></label>' +
+            '<input class="tio-input" data-model aria-label="Tên model tùy chỉnh" autocomplete="off" placeholder="Nhập mã model">' +
             '<label class="tio-lbl"><span>Gemini dự phòng</span><span class="tio-switch"><input type="checkbox" data-ai-auto><span class="tio-slider"></span></span></label>' +
             '<p class="tio-hint">Khi chạy Tự động, gửi câu và lựa chọn dạng chữ tới Google nếu thiếu đáp án. Có thể tính phí. AI có thể sai. Chế độ Tự động sẽ chọn và gửi đáp án.</p>' +
             '<div class="tio-grid2">' +
@@ -2533,8 +2539,29 @@
       aiToggle.checked = !!readKey() && GM_getValue(fallbackSlot, false);
       aiToggle.disabled = !readKey();
     }
-    modelBox.value = GM_getValue(modelSlot, 'gemini-3.5-flash');
-    modelBox.onchange = () => GM_setValue(modelSlot, modelBox.value.trim());
+    const modelList = get('[data-model-list]');
+    const defaultModel = 'gemini-helium';
+    const savedModel = String(GM_getValue(modelSlot, '') || '').trim();
+    const initialModel = !savedModel || savedModel === 'gemini-3.5-flash' ? defaultModel : savedModel;
+    const isPreset = name => Array.from(modelList.options).some(o => o.value && o.value === name);
+    let customModel = isPreset(initialModel) ? '' : initialModel;
+    modelList.value = isPreset(initialModel) ? initialModel : '';
+    function syncModel(save) {
+      modelBox.style.setProperty('display', modelList.value ? 'none' : 'block', 'important');
+      modelBox.value = modelList.value || customModel;
+      if (save) GM_setValue(modelSlot, modelBox.value);
+    }
+    syncModel(false);
+    modelList.onchange = () => {
+      syncModel(true);
+      if (!modelList.value) modelBox.focus();
+    };
+    modelBox.onchange = () => {
+      if (modelList.value) return;
+      customModel = modelBox.value.trim();
+      if (isPreset(customModel)) modelList.value = customModel;
+      syncModel(true);
+    };
     refreshKey();
     get('[data-key]').onclick = e => {
       if (!e.isTrusted) return;
@@ -2696,7 +2723,7 @@
       get('[data-run]').disabled = true;
       get('[data-gstop]').disabled = false;
       get('[data-key]').disabled = true;
-      get('[data-model]').disabled = true;
+      modelList.disabled = modelBox.disabled = true;
       let filled = 0, skipped = 0;
       const why = {};
       const note = k => { why[k] = (why[k] || 0) + 1; };
@@ -2725,7 +2752,7 @@
         get('[data-run]').disabled = false;
         get('[data-gstop]').disabled = true;
         get('[data-key]').disabled = false;
-        get('[data-model]').disabled = false;
+        modelList.disabled = modelBox.disabled = false;
       }
     };
 
