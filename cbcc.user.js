@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
-// @version      4.4
+// @version      4.4.1
 // @description  CBCC — Tio Quiz QTI/Gemini và chứng chỉ PDF.
 // @match        https://cbcc.binhdanhocvuso.gov.vn/*
 // @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
@@ -691,7 +691,59 @@
     });
   }
 
-  async function certificatePDF(el) {
+  function pdfErrorText(err) {
+    const msg = typeof err === 'string' ? err : err?.message || err?.type || err?.name;
+    return String(msg || 'Không nhận được chi tiết lỗi. Hãy thử chọn lại vùng chứng chỉ.');
+  }
+
+  // Chỉ bỏ các nút nằm bên trong vùng chọn, không bỏ chính vùng chọn hoặc phần tử cha.
+  async function renderCertificate(el, width, height) {
+    const options = {
+      scale: Math.min(3, 4000 / Math.max(width, height)),
+      backgroundColor: '#fff', useCORS: true, logging: false,
+      ignoreElements: node => node !== el && el.contains(node) &&
+        node.matches?.('#tio-gemini-panel, [data-tio-ui], .certificate-actions, .wrapper-action-bar, button')
+    };
+    try {
+      return await html2canvas(el, options);
+    } catch (first) {
+      console.warn('[CBCC PDF] Lần dựng đầu thất bại', first);
+      // Sao chép riêng khung đã chọn để tránh các thành phần khác trên trang.
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;left:-20000px;top:0;pointer-events:none;width:' + width + 'px';
+      try {
+        const copy = el.cloneNode(true);
+        const originals = [el, ...el.querySelectorAll('*')];
+        const clones = [copy, ...copy.querySelectorAll('*')];
+        originals.forEach((src, i) => {
+          const dest = clones[i];
+          if (src.matches('script,iframe,object,embed,button,[data-tio-ui],#tio-gemini-panel') && i) {
+            dest.remove();
+            return;
+          }
+          const css = getComputedStyle(src);
+          if (dest.style) for (const key of css) dest.style.setProperty(key, css.getPropertyValue(key));
+          if (src.matches('canvas')) dest.getContext('2d').drawImage(src, 0, 0);
+          if (src.matches('img')) {
+            dest.loading = 'eager';
+            if (src.currentSrc) { dest.removeAttribute('srcset'); dest.src = src.currentSrc; }
+          }
+        });
+        copy.style.cssText += ';position:relative!important;inset:auto!important;margin:0!important;';
+        host.append(copy);
+        document.body.append(host);
+        return await html2canvas(copy, { ...options, ignoreElements: node =>
+          node.matches?.('#tio-gemini-panel, [data-tio-ui]') && !node.contains(copy),
+          foreignObjectRendering: !/cloned iframe/i.test(pdfErrorText(first)) });
+      } catch (second) {
+        throw new Error([pdfErrorText(first), pdfErrorText(second)].filter((x,i,a) => a.indexOf(x) === i).join(' / '));
+      } finally {
+        host.remove();
+      }
+    }
+  }
+
+  async function certificatePDF(el, stage) {
     await document.fonts?.ready;
     const images = el.matches('img') ? [el] : Array.from(el.querySelectorAll('img'));
     for (const img of images) {
@@ -701,13 +753,12 @@
     }
     const { width, height } = el.getBoundingClientRect();
     if (!width || !height) throw new Error('Không thấy vùng chứng chỉ.');
-    const canvas = await html2canvas(el, {
-      scale: Math.min(3, 4000 / Math.max(width, height)),
-      backgroundColor: '#ffffff', useCORS: true, logging: false,
-      ignoreElements: node => node.matches?.('#tio-gemini-panel, [data-tio-ui], .certificate-actions, .wrapper-action-bar, .no-print, button')
-    });
+    stage('Dựng ảnh chứng chỉ');
+    const canvas = await renderCertificate(el, width, height);
+    stage('Xuất ảnh PNG');
     const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
     if (!png) throw new Error('Không tạo được ảnh chứng chỉ.');
+    stage('Tạo file PDF');
     const pdf = await PDFLib.PDFDocument.create();
     const image = await pdf.embedPng(await png.arrayBuffer());
     const factor = Math.min(841.89 / Math.max(width,height), 595.28 / Math.min(width,height));
@@ -718,13 +769,16 @@
 
   async function downloadCertificate(manual = false) {
     if (downloadingCert) return;
+    let step = 'Chọn vùng';
     downloadingCert = true;
     UI.printing = true;
     syncPanelVisibility();
     try {
       const el = (!manual && findCertificate()) || await pickCertificate();
       if (!el) return;
-      const blob = await certificatePDF(el);
+      step = 'Tải ảnh và phông chữ';
+      const blob = await certificatePDF(el, label => { step = label; });
+      step = 'Tải xuống';
       const link = document.createElement('a');
       link.href = URL.createObjectURL(blob);
       link.download = 'Chung-chi-CBCC-' + Date.now() + '.pdf';
@@ -733,7 +787,8 @@
       finally { link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 60000); }
       UI.activeLog?.('Đã gửi yêu cầu tải ' + link.download);
     } catch (err) {
-      alert('Không thể tải chứng chỉ PDF. ' + err.message);
+      console.error('[CBCC PDF]', step, err);
+      alert('Không thể tải chứng chỉ PDF.\n' + step + ': ' + pdfErrorText(err));
     } finally {
       UI.printing = false;
       downloadingCert = false;
@@ -2097,7 +2152,7 @@
       '<div class="tio-head">' +
         '<div class="tio-brand">' +
           '<span class="tio-title">Tio Quiz · QTI</span>' +
-          '<span class="tio-ver">v4.4</span>' +
+          '<span class="tio-ver">v4.4.1</span>' +
         '</div>' +
         '<div class="tio-badges">' +
           '<span class="tio-chip tio-chip-sp" data-sp-badge title="Streamproof đang bật" style="display:none">SP</span>' +
