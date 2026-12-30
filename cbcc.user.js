@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
-// @version      4.6
+// @version      4.7
 // @description  CBCC — Tio Quiz QTI/Gemini và chứng chỉ PDF.
 // @match        https://*.binhdanhocvuso.gov.vn/*
 // @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
@@ -1813,7 +1813,7 @@
         };
 
         let correct = correctChoices(g);
-        let forced = null;
+        let forced = null, fromAI = false;
 
         /* 0) CHẾ ĐỘ BẢNG ĐÁP ÁN — lấy đáp án theo mã câu, KHÔNG bấm "Xem đáp án" */
         if (ANS.use && ANS.map.size) {
@@ -1844,6 +1844,27 @@
           correct = correctChoices(liveGroup());
         }
 
+        if (!forced && !correct.length && GM_getValue(fallbackSlot, false) && readKey()) {
+          g = liveGroup();
+          if (stopped()) return {aborted:true};
+          if (!g?.isConnected || !eligible(w,g)) return {review:'Câu không còn trống hoặc đã khóa.'};
+          const data = describe(w,g);
+          if (!data.stem || !['radio','checkbox'].includes(data.type) ||
+              data.options.length < 2 || data.options.some(x => !x.trim()))
+            return {review:'Đề hoặc lựa chọn thiếu văn bản.'};
+          const sig = JSON.stringify(data);
+          try { forced = await requestAI(data); }
+          catch (err) { return stopped() ? {aborted:true} : {review:err.message}; }
+          if (stopped()) return {aborted:true};
+          const current = liveWrap(w), group = current && groups(current)[gi];
+          if (!group || !isScopeVisible(current) || !eligible(current,group) ||
+              signature(current,group) !== sig)
+            return {review:'Câu hỏi hoặc thứ tự lựa chọn đã thay đổi.'};
+          w = current;
+          g = group;
+          fromAI = true;
+          log('· Gemini đề xuất ' + forced.map(i=>String.fromCharCode(65+i)).join(', '));
+        }
         if (!forced && !correct.length) {
           const hasBtn = !!showAnswerButton(w);
           return {
@@ -1922,11 +1943,14 @@
         // chờ request lưu đáp án của chính câu này rảnh rồi mới bấm Gửi
         await waitFor(() => !netBusy(hex) && (Date.now() - netLastDone(hex)) > 160, 5000, 60, stopped);
         if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
+        if (fromAI && !checkedOk()) return {review:'Lựa chọn đã thay đổi trước khi gửi.'};
 
         /* 3) bấm Gửi */
         w = liveWrap(w) || w;
         g = liveGroup();
         let sub = submitButton(w);
+        if (fromAI && (!sub || sub.disabled || sub.matches(':disabled,.disabled,[aria-disabled="true"]')))
+          return {review:'Đã chọn theo Gemini, nút Gửi chưa sẵn sàng.'};
         if (!sub) return { ok: false, retryable: true, why: 'Không thấy nút Gửi trong khung câu hỏi' };
 
         if (sub.disabled) {
@@ -1965,7 +1989,7 @@
 
         let took = await waitFor(looksSubmitted, 600, 50, stopped);
 
-        if (!took && !stopped() && !isGroupDone(liveGroup())) {
+        if (!fromAI && !took && !stopped() && !isGroupDone(liveGroup())) {
           w = liveWrap(w) || w;
           const b2 = submitButton(w);
           if (b2) {
@@ -1975,7 +1999,7 @@
           took = await waitFor(looksSubmitted, 800, 60, stopped);
         }
 
-        if (!took && !stopped() && !isGroupDone(liveGroup()) && W.jQuery) {
+        if (!fromAI && !took && !stopped() && !isGroupDone(liveGroup()) && W.jQuery) {
           w = liveWrap(w) || w;
           const b3 = submitButton(w);
           if (b3) {
@@ -1996,9 +2020,11 @@
           return gg && isGroupDone(gg);
         }, 15000, 50, stopped);
         if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
+        if (fromAI && !done) return {review:'Chưa xác nhận kết quả Gemini. Không tự gửi lại.'};
         if (!done) return { ok: false, retryable: true, why: 'Đã bấm Gửi nhưng chưa thấy kết quả chấm (trang xử lý chậm hoặc nút Gửi chưa ăn)' };
 
         const saved = await waitServerSaved(hex, 20000, { since: submitT0 });
+        if (fromAI && !saved) return {review:'Chưa xác nhận lưu đáp án Gemini.'};
         if (!saved) log('· Server chưa kịp ghi (problem_check chưa về) — chờ thêm chút');
 
         bankForget(liveWrap(w) || w, gi);
@@ -2009,9 +2035,11 @@
 
     async function qtiLoop(log) {
       if (QTI.running) return;
+      if (controller) { QTI.auto = false; ssDel(SKEY_AUTO); log('Gemini thủ công đang chạy.'); return; }
       QTI.running = true;
+      doneKeys.clear();
       refreshButtons();
-      let fails = 0, hops = 0;
+      let fails = 0, hops = 0, needsReview = false;
       const attempts = new Map();
       const inflight = new Set();
 
@@ -2024,6 +2052,12 @@
           attempts.set(k, tries);
           const r = await solveOne(w, log);
           if (r.aborted || !alive() || !QTI.auto) return;
+          if (r.review) {
+            log('· Cần kiểm tra: ' + r.review);
+            doneKeys.add(k);
+            needsReview = true;
+            return;
+          }
           if (r.ok) {
             fails = 0;
             doneKeys.add(k);
@@ -2070,6 +2104,7 @@
             continue;
           }
 
+          if (needsReview) { log("Giữ trang để kiểm tra câu chưa xác nhận."); break; }
           /* trang chưa render câu hỏi thì chờ chút */
           if (!all('.problems-wrapper').length) {
             const appeared = await waitFor(() => all('.problems-wrapper').length > 0, 3000, 200, () => !QTI.auto);
@@ -2203,7 +2238,7 @@
       '<div class="tio-head">' +
         '<div class="tio-brand">' +
           '<span class="tio-title">Tio Quiz · QTI</span>' +
-          '<span class="tio-ver">v4.6</span>' +
+          '<span class="tio-ver">v4.7</span>' +
         '</div>' +
         '<div class="tio-badges">' +
           '<span class="tio-chip tio-chip-sp" data-sp-badge title="Streamproof đang bật" style="display:none">SP</span>' +
@@ -2265,6 +2300,8 @@
             '<div class="tio-grid2"><button type="button" class="tio-btn tio-btn-sm" data-key>Lưu / đổi khóa</button><button type="button" class="tio-btn tio-btn-sm" data-forget>Xóa khóa</button></div>' +
             '<p class="tio-hint" data-key-note></p>' +
             '<label class="tio-field-lbl">Model<input class="tio-input" data-model autocomplete="off" placeholder="gemini-3.5-flash"></label>' +
+            '<label class="tio-lbl"><span>Gemini dự phòng</span><span class="tio-switch"><input type="checkbox" data-ai-auto><span class="tio-slider"></span></span></label>' +
+            '<p class="tio-hint">Khi chạy Tự động, gửi câu và lựa chọn dạng chữ tới Google nếu thiếu đáp án. Có thể tính phí. AI có thể sai. Chế độ Tự động sẽ chọn và gửi đáp án.</p>' +
             '<div class="tio-grid2">' +
               '<button type="button" class="tio-btn tio-btn-sm" data-run>Chọn bằng Gemini</button>' +
               '<button type="button" class="tio-btn tio-btn-sm tio-btn-danger" data-gstop disabled>Dừng Gemini</button>' +
@@ -2308,7 +2345,8 @@
       autoBtn.textContent = QTI.running ? '⟳ Đang chạy…' : '▶ Tự động';
     }
 
-    autoBtn.onclick = () => {
+    autoBtn.onclick = e => {
+      if (!e.isTrusted) return;
       if (QTI.running) return;
       QTI.auto = true;
       ssSet(SKEY_AUTO, '1');
@@ -2316,6 +2354,7 @@
       qtiLoop(log);
     };
     stopBtn.onclick = () => {
+      cancelAI();
       QTI.auto = false;
       ssDel(SKEY_AUTO);
       log('■ Đã dừng tự động.');
@@ -2421,7 +2460,8 @@
       log('· Đã copy ' + count + ' câu + prompt (' + text.length + ' ký tự).\nDán cho AI, rồi dán kết quả vào ô "Bảng đáp án".');
     };
 
-    get('[data-sheet-apply]').onclick = async () => {
+    get('[data-sheet-apply]').onclick = async e => {
+      if (!e.isTrusted || QTI.running || controller) return;
       reloadSheet();
       if (!ANS.map.size) { log('· Bảng đáp án trống — dán đáp án vào ô trước đã.'); return; }
       ANS.use = true;
@@ -2490,6 +2530,8 @@
     const readKey = () => GM_getValue(keySlot, '');
     function refreshKey() {
       keyNote.textContent = readKey() ? 'Đã lưu khóa cho ' + location.hostname : 'Chưa lưu khóa';
+      aiToggle.checked = !!readKey() && GM_getValue(fallbackSlot, false);
+      aiToggle.disabled = !readKey();
     }
     modelBox.value = GM_getValue(modelSlot, 'gemini-3.5-flash');
     modelBox.onchange = () => GM_setValue(modelSlot, modelBox.value.trim());
@@ -2507,6 +2549,14 @@
       GM_deleteValue(keySlot);
       GM_deleteValue(fallbackSlot);
       controller?.abort();
+      cancelAI();
+      refreshKey();
+    };
+    aiToggle.onchange = e => {
+      if (!e.isTrusted) { refreshKey(); return; }
+      const on = aiToggle.checked && !!readKey();
+      GM_setValue(fallbackSlot, on);
+      if (!on) cancelAI();
       refreshKey();
     };
 
@@ -2519,6 +2569,49 @@
           ids.some(i => !Number.isInteger(i) || i < 0 || i >= row.data.options.length) ||
           (row.data.type === 'radio' && ids.length !== 1)) throw new Error('Chỉ số đáp án không hợp lệ.');
       return ids;
+    }
+
+    let autoController = null, aiBusy = false, aiSeq = 0;
+    const queueAI = [];
+    function cancelAI() {
+      autoController?.abort();
+      for (const item of queueAI.splice(0)) item.reject(new Error('Đã hủy Gemini.'));
+    }
+    function requestAI(data) {
+      return new Promise((resolve, reject) => {
+        queueAI.push({id: ++aiSeq, data, resolve, reject});
+        if (!aiBusy) void drainAI();
+      });
+    }
+    async function drainAI() {
+      aiBusy = true;
+      get('[data-gstop]').disabled = false;
+      try {
+        while (queueAI.length) {
+          await new Promise(resolve => setTimeout(resolve, 60));
+          if (!queueAI.length) break;
+          const batch = queueAI.splice(0, CFG.batchSize);
+          autoController = new AbortController();
+          try {
+            const key = readKey(), model = modelBox.value.trim();
+            if (!QTI.auto || !alive() || !key || !model || !GM_getValue(fallbackSlot, false))
+              throw new Error('Kiểm tra khóa, model và cài đặt Gemini.');
+            log('· Gemini dự phòng: ' + batch.length + ' câu');
+            const answers = await ask(batch, key, model, autoController.signal);
+            if (autoController.signal.aborted) throw new Error('Đã hủy Gemini.');
+            for (const item of batch) {
+              try { item.resolve(checkedAnswer(answers, item)); }
+              catch (error) { item.reject(error); }
+            }
+          } catch (error) {
+            for (const item of batch) item.reject(error);
+            for (const item of queueAI.splice(0)) item.reject(error);
+          } finally { autoController = null; }
+        }
+      } finally {
+        aiBusy = false;
+        get('[data-gstop]').disabled = !controller;
+      }
     }
 
     const schema = {
@@ -2590,10 +2683,10 @@
       return parsed.answers;
     }
 
-    get('[data-gstop]').onclick = () => controller?.abort();
+    get('[data-gstop]').onclick = () => { controller?.abort(); if (aiBusy) stopBtn.click(); };
     get('[data-run]').onclick = async e => {
       if (!e.isTrusted) return;
-      if (controller || QTI.running) return;
+      if (controller || QTI.running || aiBusy) return;
       const key = readKey(), model = modelBox.value.trim();
       if (!key) { status('Nhập API key trước.'); return; }
       if (!model) { status('Nhập tên model Gemini trước.'); return; }
@@ -2690,7 +2783,7 @@
     /* ---------- tự chạy lại nếu trang vừa tải lại / swap giữa vòng lặp ---------- */
     if (ssGet(SKEY_AUTO) === '1' && !isQueuePage()) {
       later(() => {
-        if (QTI.running || !alive()) return;
+        if (QTI.running || !alive() || ssGet(SKEY_AUTO) !== '1') return;
         QTI.auto = true;
         refreshButtons();
         qtiLoop(log);
@@ -2701,6 +2794,7 @@
 
     return {
       destroy() {
+        cancelAI();
         GEN++;
         QTI.auto = false;
         if (UI.activeLog === log) UI.activeLog = null;
