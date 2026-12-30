@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
-// @version      4.4.1
+// @version      4.5
 // @description  CBCC — Tio Quiz QTI/Gemini và chứng chỉ PDF.
 // @match        https://cbcc.binhdanhocvuso.gov.vn/*
 // @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
@@ -2152,7 +2152,7 @@
       '<div class="tio-head">' +
         '<div class="tio-brand">' +
           '<span class="tio-title">Tio Quiz · QTI</span>' +
-          '<span class="tio-ver">v4.4.1</span>' +
+          '<span class="tio-ver">v4.5</span>' +
         '</div>' +
         '<div class="tio-badges">' +
           '<span class="tio-chip tio-chip-sp" data-sp-badge title="Streamproof đang bật" style="display:none">SP</span>' +
