@@ -1079,7 +1079,7 @@
   /* ---------------- tự thử lại khi đang ở trang chờ ---------------- */
 
   function startAuto() {
-    if (location.hostname !== 'cbcc.binhdanhocvuso.gov.vn') return;
+    if (!location.hostname.endsWith('.binhdanhocvuso.gov.vn')) return;
     if (!GATE_CFG.autoRetry || S.timer) return;
     if (!isQueuePage()) return;
     setGateStatus('⏳ đang chờ cổng · tự thử lại mỗi ' + fmtInterval(GATE_CFG.retryEvery), '#f59e0b');
@@ -1134,7 +1134,7 @@
   }
 
   function retryGateNow() {
-    if (location.hostname !== 'cbcc.binhdanhocvuso.gov.vn') return;
+    if (!location.hostname.endsWith('.binhdanhocvuso.gov.vn')) return;
     setGateStatus('⏳ đang kiểm tra cổng…', '#f59e0b');
     fetchPage(location.href).then(function (res) {
       if (res.ok && res.html && !isQueueHtml(res.html)) { swap(res.html, location.href); }
@@ -2393,7 +2393,7 @@
     get('[data-print-cert]').onclick = () => downloadCertificate();
     get('[data-gate-toggle]').onclick = toggleGateAutoRetry;
     get('[data-gate-retry]').onclick = retryGateNow;
-    if (location.hostname !== 'cbcc.binhdanhocvuso.gov.vn') {
+    if (!location.hostname.endsWith('.binhdanhocvuso.gov.vn')) {
       const card = get('[data-gate-toggle]').closest('.tio-card');
       if (card) card.style.display = 'none';
     }
