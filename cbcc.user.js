@@ -6,6 +6,9 @@
 // @match        https://*.binhdanhocvuso.gov.vn/*
 // @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
 // @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
@@ -2258,10 +2261,10 @@
             '<label class="tio-lbl"><span>Chế độ Streamproof</span><span class="tio-switch tio-switch-cyan"><input data-streamproof type="checkbox"><span class="tio-slider"></span></span></label>' +
           '</div>' +
           '<div class="tio-card">' +
-            '<div class="tio-card-title">Gemini (không bắt buộc)</div>' +
-            '<label class="tio-field-lbl">Gemini API key<input class="tio-input" data-key type="password" autocomplete="off" placeholder="Nhập key trong phiên này"></label>' +
-            '<label class="tio-field-lbl">Model<input class="tio-input" data-model list="tio-model-list" value="gemini-helium" autocomplete="off" placeholder="tên model Gemini"></label>' +
-            '<datalist id="tio-model-list"><option value="gemini-helium"></option><option value="gemini-3.8-flash"></option><option value="gemini-3.5-flash-lite"></option></datalist>' +
+            '<div class="tio-card-title">Gemini · <a style="color:#93c5fd" href="https://aistudio.google.com/app/api-keys" target="_blank" rel="noopener noreferrer">Lấy API key ↗</a></div>' +
+            '<div class="tio-grid2"><button type="button" class="tio-btn tio-btn-sm" data-key>Lưu / đổi khóa</button><button type="button" class="tio-btn tio-btn-sm" data-forget>Xóa khóa</button></div>' +
+            '<p class="tio-hint" data-key-note></p>' +
+            '<label class="tio-field-lbl">Model<input class="tio-input" data-model autocomplete="off" placeholder="gemini-3.5-flash"></label>' +
             '<div class="tio-grid2">' +
               '<button type="button" class="tio-btn tio-btn-sm" data-run>Chọn bằng Gemini</button>' +
               '<button type="button" class="tio-btn tio-btn-sm tio-btn-danger" data-gstop disabled>Dừng Gemini</button>' +
@@ -2477,6 +2480,36 @@
       status(lines.join('\n'));
     };
 
+    // Cấu hình riêng cho từng máy chủ. Không đưa khóa đã lưu vào DOM.
+    const keySlot = 'gemini.key.' + location.hostname;
+    const modelSlot = 'gemini.model.' + location.hostname;
+    const fallbackSlot = 'gemini.auto.' + location.hostname;
+    const modelBox = get('[data-model]');
+    const aiToggle = get('[data-ai-auto]');
+    const keyNote = get('[data-key-note]');
+    const readKey = () => GM_getValue(keySlot, '');
+    function refreshKey() {
+      keyNote.textContent = readKey() ? 'Đã lưu khóa cho ' + location.hostname : 'Chưa lưu khóa';
+    }
+    modelBox.value = GM_getValue(modelSlot, 'gemini-3.5-flash');
+    modelBox.onchange = () => GM_setValue(modelSlot, modelBox.value.trim());
+    refreshKey();
+    get('[data-key]').onclick = e => {
+      if (!e.isTrusted) return;
+      const key = window.prompt('Dán khóa Gemini cho ' + location.hostname + '. Khóa sẽ được lưu trong Tampermonkey.');
+      if (!key?.trim()) return;
+      if (/\s/.test(key.trim())) { keyNote.textContent = 'Khóa không hợp lệ.'; return; }
+      GM_setValue(keySlot, key.trim());
+      refreshKey();
+    };
+    get('[data-forget]').onclick = e => {
+      if (!e.isTrusted) return;
+      GM_deleteValue(keySlot);
+      GM_deleteValue(fallbackSlot);
+      controller?.abort();
+      refreshKey();
+    };
+
     function checkedAnswer(answers, row) {
       const matches = answers.filter(a => a?.id === row.id);
       if (matches.length !== 1) throw new Error('ID câu hỏi bị thiếu hoặc trùng.');
@@ -2558,9 +2591,10 @@
     }
 
     get('[data-gstop]').onclick = () => controller?.abort();
-    get('[data-run]').onclick = async () => {
-      if (controller) return;
-      const key = get('[data-key]').value.trim(), model = get('[data-model]').value.trim();
+    get('[data-run]').onclick = async e => {
+      if (!e.isTrusted) return;
+      if (controller || QTI.running) return;
+      const key = readKey(), model = modelBox.value.trim();
       if (!key) { status('Nhập API key trước.'); return; }
       if (!model) { status('Nhập tên model Gemini trước.'); return; }
       const { rows, stat, opened } = scan();
