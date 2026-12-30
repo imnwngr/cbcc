@@ -1043,7 +1043,7 @@
   }
 
   function onClickCapture(e) {
-    if (location.hostname !== 'cbcc.binhdanhocvuso.gov.vn') return;
+    if (!location.hostname.endsWith('.binhdanhocvuso.gov.vn')) return;
     if (e.defaultPrevented || e.button !== 0) return;
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
 
