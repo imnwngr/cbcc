@@ -3,7 +3,7 @@
 // @namespace    tio.cbcc.allinone
 // @version      4.6
 // @description  CBCC — Tio Quiz QTI/Gemini và chứng chỉ PDF.
-// @match        https://cbcc.binhdanhocvuso.gov.vn/*
+// @match        https://*.binhdanhocvuso.gov.vn/*
 // @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
 // @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @run-at       document-start
@@ -1040,6 +1040,7 @@
   }
 
   function onClickCapture(e) {
+    if (location.hostname !== 'cbcc.binhdanhocvuso.gov.vn') return;
     if (e.defaultPrevented || e.button !== 0) return;
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
 
@@ -1075,6 +1076,7 @@
   /* ---------------- tự thử lại khi đang ở trang chờ ---------------- */
 
   function startAuto() {
+    if (location.hostname !== 'cbcc.binhdanhocvuso.gov.vn') return;
     if (!GATE_CFG.autoRetry || S.timer) return;
     if (!isQueuePage()) return;
     setGateStatus('⏳ đang chờ cổng · tự thử lại mỗi ' + fmtInterval(GATE_CFG.retryEvery), '#f59e0b');
@@ -1129,6 +1131,7 @@
   }
 
   function retryGateNow() {
+    if (location.hostname !== 'cbcc.binhdanhocvuso.gov.vn') return;
     setGateStatus('⏳ đang kiểm tra cổng…', '#f59e0b');
     fetchPage(location.href).then(function (res) {
       if (res.ok && res.html && !isQueueHtml(res.html)) { swap(res.html, location.href); }
@@ -2339,6 +2342,10 @@
     get('[data-print-cert]').onclick = () => downloadCertificate();
     get('[data-gate-toggle]').onclick = toggleGateAutoRetry;
     get('[data-gate-retry]').onclick = retryGateNow;
+    if (location.hostname !== 'cbcc.binhdanhocvuso.gov.vn') {
+      const card = get('[data-gate-toggle]').closest('.tio-card');
+      if (card) card.style.display = 'none';
+    }
     all('[data-tab]', panel).forEach(btn => {
       btn.onclick = () => setActiveTab(btn.getAttribute('data-tab'));
     });
