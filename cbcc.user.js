@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
-// @version      4.5
+// @version      4.6
 // @description  CBCC — Tio Quiz QTI/Gemini và chứng chỉ PDF.
 // @match        https://cbcc.binhdanhocvuso.gov.vn/*
 // @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
@@ -639,7 +639,56 @@
 
   let downloadingCert = false;
 
+  function isCbccPage(el) {
+    return el.matches('.page') && !!el.querySelector('svg.deco') &&
+      !!el.querySelector('[data-field="ten_khoa_hoc"]') &&
+      !!el.querySelector('[data-field="ma_qr"] svg');
+  }
+
+  // Mẫu A4 tự chứa phông chữ, logo và mã QR. Chỉ sao chép trang chứng nhận.
+  async function renderCbccPage(el) {
+    const css = Array.from(el.ownerDocument.querySelectorAll('style'))
+      .map(style => style.textContent)
+      .filter(text => text.includes('.page') && text.includes('.qrb')).join('\n');
+    if (!css) throw new Error('Không tìm thấy kiểu trình bày của mẫu A4.');
+    const page = el.cloneNode(true);
+    page.querySelectorAll('script,iframe,button,[data-tio-ui]').forEach(node => node.remove());
+    const style = document.createElement('style');
+    style.textContent = css + '\n.page{box-shadow:none!important;margin:0!important}';
+    page.prepend(style);
+    const xml = new XMLSerializer().serializeToString(page);
+    const canvas = document.createElement('canvas');
+    canvas.width = 3508;
+    canvas.height = 2480;
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="3508" height="2480" ' +
+      'viewBox="0 0 1122.519685 793.700787" preserveAspectRatio="none">' +
+      '<foreignObject width="100%" height="100%">' + xml + '</foreignObject></svg>';
+    const img = new Image();
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    await img.decode();
+    const ctx = canvas.getContext('2d', {willReadFrequently:true});
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0);
+    // Kiểm tra vùng mã QR trước khi lưu để tránh xuất ra trang trắng.
+    const qr = el.querySelector('[data-field="ma_qr"] svg').getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    const sx = canvas.width / rect.width, sy = canvas.height / rect.height;
+    if (!qr.width || !qr.height) throw new Error('Mã QR chưa hiển thị.');
+    const pixels = ctx.getImageData((qr.left-rect.left)*sx, (qr.top-rect.top)*sy,
+      Math.ceil(qr.width*sx), Math.ceil(qr.height*sy)).data;
+    let dark = 0;
+    for (let i=0; i<pixels.length; i+=4) {
+      if (pixels[i]<100 && pixels[i+1]<100 && pixels[i+2]<100 && pixels[i+3]>128) dark++;
+    }
+    if (dark < pixels.length / 80) throw new Error('Không dựng được mã QR trên bản PDF.');
+    return canvas;
+  }
+
   function findCertificate() {
+    const pages = Array.from(document.querySelectorAll('.page')).filter(el =>
+      isCbccPage(el) && el.getClientRects().length);
+    if (pages.length === 1) return pages[0];
     for (const selector of ['#certificate', '.certificate', '.certificate-container',
       '.wrapper-certificate', '#certificate-wrapper', '.certificate-wrapper',
       '.certificate-page', '.cert-container', '[data-certificate]']) {
@@ -754,7 +803,8 @@
     const { width, height } = el.getBoundingClientRect();
     if (!width || !height) throw new Error('Không thấy vùng chứng chỉ.');
     stage('Dựng ảnh chứng chỉ');
-    const canvas = await renderCertificate(el, width, height);
+    const a4 = isCbccPage(el);
+    const canvas = a4 ? await renderCbccPage(el) : await renderCertificate(el, width, height);
     stage('Xuất ảnh PNG');
     const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
     if (!png) throw new Error('Không tạo được ảnh chứng chỉ.');
@@ -762,7 +812,8 @@
     const pdf = await PDFLib.PDFDocument.create();
     const image = await pdf.embedPng(await png.arrayBuffer());
     const factor = Math.min(841.89 / Math.max(width,height), 595.28 / Math.min(width,height));
-    const w = width * factor, h = height * factor;
+    const w = a4 ? 297 * 72 / 25.4 : width * factor;
+    const h = a4 ? 210 * 72 / 25.4 : height * factor;
     pdf.addPage([w,h]).drawImage(image, { x:0, y:0, width:w, height:h });
     return new Blob([await pdf.save()], { type:'application/pdf' });
   }
@@ -2152,7 +2203,7 @@
       '<div class="tio-head">' +
         '<div class="tio-brand">' +
           '<span class="tio-title">Tio Quiz · QTI</span>' +
-          '<span class="tio-ver">v4.5</span>' +
+          '<span class="tio-ver">v4.6</span>' +
         '</div>' +
         '<div class="tio-badges">' +
           '<span class="tio-chip tio-chip-sp" data-sp-badge title="Streamproof đang bật" style="display:none">SP</span>' +
