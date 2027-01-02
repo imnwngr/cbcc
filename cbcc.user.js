@@ -4,6 +4,8 @@
 // @version      4.7
 // @description  CBCC — Tio Quiz QTI/Gemini và chứng chỉ PDF.
 // @match        https://*.binhdanhocvuso.gov.vn/*
+// @exclude      https://cdn.binhdanhocvuso.gov.vn/*
+// @noframes
 // @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
 // @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @grant        GM_getValue
@@ -18,6 +20,13 @@
 
 (function () {
   'use strict';
+
+  // 1. Không chạy trong iframe
+  if (window.top !== window.self) return;
+
+  // 2. Loại trừ các subdomain tĩnh (cdn, static, media...) hoặc file PDF mở trực tiếp
+  if (/^(cdn|static|assets|media)\./i.test(location.hostname)) return;
+  if (document.contentType && !/html/i.test(document.contentType)) return;	
 
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
 
