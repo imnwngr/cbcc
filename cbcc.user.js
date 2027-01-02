@@ -21,12 +21,11 @@
 (function () {
   'use strict';
 
-  // 1. Không chạy trong iframe
+  // 1. Không chạy trong iframe (PDF/video nhúng)
   if (window.top !== window.self) return;
-
-  // 2. Loại trừ các subdomain tĩnh (cdn, static, media...) hoặc file PDF mở trực tiếp
+  // 2. Loại trừ subdomain tĩnh (cdn, static, assets, media...) hoặc trang không phải HTML
   if (/^(cdn|static|assets|media)\./i.test(location.hostname)) return;
-  if (document.contentType && !/html/i.test(document.contentType)) return;	
+  if (document.contentType && !/html/i.test(document.contentType)) return;
 
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
 
@@ -1227,7 +1226,7 @@
       watchHidden: true,      // tự mở tiếp khi video chèn thêm câu hỏi ẩn
       batchSize: 8,           // số câu gửi Gemini mỗi lượt
       skipEmptyPages: true,
-      nextDelay: 40,
+      nextDelay: 0,
       threads: Math.max(1, Math.min(96, parseInt(lsGet('tio_threads', '2'), 10) || 2))
     };
     /* ============================================== */
@@ -1636,117 +1635,88 @@
       return stat + '#' + (fb ? clean(fb).slice(0, 80) : '') + '#' + w.innerHTML.length;
     }
 
-    // đợi edX lưu đáp án + render lại xong, tránh bấm Gửi vào bản HTML cũ
-	async function settleDom(w, maxMs = 360, quietMs = 80, opts = null) {
-	  if (!w) return true;
-	  if (!alive() || !QTI.auto) return false;
+    // Lấy khung cha ổn định của câu hỏi (không bị mất khi edX thay .problems-wrapper)
+    function scopeOf(w) {
+      if (!w) return document.body || document.documentElement;
+      return (w.closest && w.closest('.xblock-student_view-problem, .xblock, .vert')) ||
+        w.parentElement || document.body || document.documentElement;
+    }
 
-	  const readyFn = opts && typeof opts.readyFn === 'function' ? opts.readyFn : null;
-	  const watchHex = opts && opts.hex ? opts.hex : '';
-	  const submitOnly = !!(opts && opts.submitOnly);
+    // Chờ điều kiện DOM/trạng thái theo sự kiện MutationObserver + NET.waiters (0ms delay khi thỏa mãn)
+    function waitDom(root, predicate, timeoutMs = 3000, abortFn = null) {
+      const check = () => { try { return predicate(); } catch (e) { return false; } };
+      const aborted = () => !alive() || (abortFn && abortFn());
+      if (aborted()) return Promise.resolve(false);
+      const init = check();
+      if (init) return Promise.resolve(init);
 
-	  const isReady = el => {
-		if (!readyFn) return false;
-		if (watchHex && netHasPending({ hex: watchHex, submitOnly })) return false;
-		try { return !!readyFn(el); } catch (e) { return false; }
-	  };
+      return new Promise(resolve => {
+        let done = false;
+        let target = (root && root.isConnected) ? root : (document.body || document.documentElement);
 
-	  let cur = liveWrap(w) || w;
-	  if (isReady(cur)) return true;
+        const finish = val => {
+          if (done) return;
+          done = true;
+          clearTimeout(tid);
+          clearInterval(guardTid);
+          try { mo.disconnect(); } catch (e) {}
+          NET.waiters.delete(onSignal);
+          resolve(val);
+        };
 
-	  const obsOpts = {
-		childList: true,
-		subtree: true,
-		attributes: true,
-		characterData: true,
-		attributeFilter: ['class', 'disabled', 'checked', 'aria-disabled', 'style']
-	  };
+        const onSignal = () => {
+          if (done) return;
+          if (aborted()) return finish(false);
+          const v = check();
+          if (v) return finish(v);
+        };
 
-	  return new Promise(resolve => {
-		const start = Date.now();
-		let settled = false;
-		let quietTid = null;
-		let maxTid = null;
-		let guardTid = null;
+        const obsOpts = {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          characterData: true,
+          attributeFilter: ['class', 'disabled', 'checked', 'aria-disabled', 'style']
+        };
 
-		const finish = ok => {
-		  if (settled) return;
-		  settled = true;
-		  clearTimeout(quietTid);
-		  clearTimeout(maxTid);
-		  clearInterval(guardTid);
-		  mo.disconnect();
-		  resolve(ok);
-		};
+        const mo = new MutationObserver(onSignal);
+        if (target) mo.observe(target, obsOpts);
+        NET.waiters.add(onSignal);
 
-		const bumpQuiet = () => {
-		  if (isReady(cur)) { finish(true); return; }
-		  clearTimeout(quietTid);
-		  quietTid = setTimeout(() => {
-			if (!alive() || !QTI.auto) return finish(false);
-			const lw = cur.isConnected ? cur : liveWrap(cur);
-			if (lw && lw !== cur) {
-			  cur = lw;
-			  mo.disconnect();
-			  mo.observe(cur, obsOpts);
-			  bumpQuiet();
-			  return;
-			}
-			finish(true);
-		  }, quietMs);
-		};
+        const tid = setTimeout(() => finish(check() || false), timeoutMs);
+        const guardTid = setInterval(() => {
+          if (aborted()) return finish(false);
+          if (target && target !== document.body && !target.isConnected) {
+            target = document.body || document.documentElement;
+            try { mo.disconnect(); if (target) mo.observe(target, obsOpts); } catch (e) {}
+            onSignal();
+          }
+        }, 200);
+      });
+    }
 
-		const mo = new MutationObserver(() => {
-		  if (!alive() || !QTI.auto) return finish(false);
-		  bumpQuiet();
-		});
+    // Chờ mạng rảnh dựa hoàn toàn trên NET.waiters (không polling, không sleep thừa)
+    async function waitNetIdle(opts = {}, maxMs = 20000, abortFn = null) {
+      const stopped = () => !alive() || (abortFn && abortFn());
+      if (!netHasPending(opts)) return true;
+      const deadline = Date.now() + maxMs;
+      while (netHasPending(opts)) {
+        if (stopped()) return false;
+        const left = deadline - Date.now();
+        if (left <= 0) return false;
+        await waitNetChange(Math.min(left, 250));
+      }
+      return true;
+    }
 
-		if (cur.isConnected) mo.observe(cur, obsOpts);
-		bumpQuiet();
-
-		maxTid = setTimeout(() => finish(false), maxMs);
-		guardTid = setInterval(() => {
-		  if (!alive() || !QTI.auto) return finish(false);
-		  if (Date.now() - start >= maxMs) return finish(false);
-		  if (!cur.isConnected) {
-			const lw = liveWrap(cur);
-			if (lw && lw !== cur) {
-			  cur = lw;
-			  mo.disconnect();
-			  mo.observe(cur, obsOpts);
-			  bumpQuiet();
-			}
-		  } else if (isReady(cur)) {
-			finish(true);
-		  }
-		}, 80);
-	  });
-	}
-
-
-	async function waitServerSaved(hex, maxMs = 20000, opts = {}) {
-		const startWait = Date.now();
-		const checkOpts = {
-			submitOnly: true,
-			hex,
-			strictHex: !!opts.strictHex,
-			since: opts.since || startWait
-		};
-
-		if (!netHasPending(checkOpts)) {
-			await sleep(30);
-			if (!netHasPending(checkOpts)) return true;
-		}
-
-		while (netHasPending(checkOpts)) {
-			if (!alive()) return false;
-			const left = maxMs - (Date.now() - startWait);
-			if (left <= 0) return false;
-			await waitNetChange(Math.min(left, 500));
-		}
-		return true;
-	}
-
+    function waitServerSaved(hex, maxMs = 20000, opts = {}) {
+      return waitNetIdle({
+        submitOnly: true,
+        hex,
+        strictHex: !!opts.strictHex,
+        since: opts.since || Date.now()
+      }, maxMs);
+    }
 
     function isGroupDone(g) {
       if (!g) return false;
@@ -1793,32 +1763,28 @@
     async function solveOne(w, log) {
       const stopped = () => !alive() || !QTI.auto;
       if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
-      w = liveWrap(w) || w;
-	  const hex = hashOf(w);
-	  let gs = groups(w);
-	  const n = gs.length;
-	  if (!n) return { ok: false, retryable: false, why: 'không thấy nhóm câu hỏi' };
 
-	  for (let gi = 0; gi < n; gi++) {
-		if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
-		if (!w.isConnected) {
-		  const lw = liveWrap(w);
-		  if (lw) { w = lw; gs = groups(w); }
-		}
-		let g = gs[gi];
-		if (!g || !g.isConnected) {
-		  const lw = liveWrap(w);
-		  if (lw) { w = lw; gs = groups(w); g = gs[gi]; }
-		}
-		if (!g) continue;
-		if (isGroupDone(g)) continue;
+      const ensureWrap = () => (w && w.isConnected) ? w : (w = liveWrap(w));
+      w = ensureWrap() || w;
+      const hex = hashOf(w);
+      let gs = groups(w);
+      const n = gs.length;
+      if (!n) return { ok: false, retryable: false, why: 'không thấy nhóm câu hỏi' };
 
+      for (let gi = 0; gi < n; gi++) {
+        if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
+        w = ensureWrap();
+        if (!w) return { ok: false, retryable: true, why: 'Khung câu hỏi đã bị thay và không tìm lại được' };
+        gs = groups(w);
+        let g = gs[gi];
+        if (!g) continue;
+        if (isGroupDone(g)) continue;
 
         const liveGroup = () => {
-          w = liveWrap(w) || w;
-          const gg = w ? groups(w)[gi] : null;
+          const ww = ensureWrap();
+          const gg = ww ? groups(ww)[gi] : null;
           if (gg) g = gg;
-          return g;
+          return gg;
         };
 
         let correct = correctChoices(g);
@@ -1836,46 +1802,48 @@
           }
         }
 
-        /* 1) bấm "Xem đáp án" nếu chưa thấy dấu tích đáp án đúng */
+        /* 1) Bấm "Xem đáp án" và chờ tức thì bằng MutationObserver */
         if (!forced && !correct.length) {
           const btn = showAnswerButton(w);
           const canClick = btn && !btn.disabled;
+          const scope = scopeOf(w);
           if (canClick) {
             log('· Bấm "Xem đáp án"');
             mouseClick(btn);
           }
-          await waitFor(() => {
+          await waitDom(scope, () => {
             const gg = liveGroup();
             return gg && correctChoices(gg).length > 0;
-          }, canClick ? 8000 : 800, 70, stopped);
+          }, canClick ? 8000 : 800, stopped);
           if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
-          await settleDom(liveWrap(w) || w, 500, 80);
           correct = correctChoices(liveGroup());
         }
 
+        /* 1b) Gemini dự phòng (giữ nguyên các lớp kiểm tra an toàn) */
         if (!forced && !correct.length && GM_getValue(fallbackSlot, false) && readKey()) {
           g = liveGroup();
-          if (stopped()) return {aborted:true};
-          if (!g?.isConnected || !eligible(w,g)) return {review:'Câu không còn trống hoặc đã khóa.'};
-          const data = describe(w,g);
-          if (!data.stem || !['radio','checkbox'].includes(data.type) ||
+          if (stopped()) return { aborted: true };
+          if (!g?.isConnected || !eligible(w, g)) return { review: 'Câu không còn trống hoặc đã khóa.' };
+          const data = describe(w, g);
+          if (!data.stem || !['radio', 'checkbox'].includes(data.type) ||
               data.options.length < 2 || data.options.some(x => !x.trim()))
-            return {review:'Đề hoặc lựa chọn thiếu văn bản.'};
+            return { review: 'Đề hoặc lựa chọn thiếu văn bản.' };
           const sig = JSON.stringify(data);
           try { forced = await requestAI(data); }
-          catch (err) { return stopped() ? {aborted:true} : {review:err.message}; }
-          if (stopped()) return {aborted:true};
-          const current = liveWrap(w), group = current && groups(current)[gi];
-          if (!group || !isScopeVisible(current) || !eligible(current,group) ||
-              signature(current,group) !== sig)
-            return {review:'Câu hỏi hoặc thứ tự lựa chọn đã thay đổi.'};
+          catch (err) { return stopped() ? { aborted: true } : { review: err.message }; }
+          if (stopped()) return { aborted: true };
+          const current = ensureWrap(), group = current && groups(current)[gi];
+          if (!group || !isScopeVisible(current) || !eligible(current, group) ||
+              signature(current, group) !== sig)
+            return { review: 'Câu hỏi hoặc thứ tự lựa chọn đã thay đổi.' };
           w = current;
           g = group;
           fromAI = true;
-          log('· Gemini đề xuất ' + forced.map(i=>String.fromCharCode(65+i)).join(', '));
+          log('· Gemini đề xuất ' + forced.map(i => String.fromCharCode(65 + i)).join(', '));
         }
+
         if (!forced && !correct.length) {
-          const hasBtn = !!showAnswerButton(w);
+          const hasBtn = !!showAnswerButton(ensureWrap());
           return {
             ok: false,
             retryable: hasBtn,
@@ -1885,7 +1853,7 @@
           };
         }
 
-        /* 2) chọn (các) đáp án đúng — NHỚ THEO CHỈ SỐ vì edX xoá dấu đáp án đúng sau click đầu */
+        /* 2) Chọn đáp án — chạy đồng bộ, chỉ chờ DOM nếu ô chưa chịu ăn click */
         const wantIdx = forced || correct.map(c => c.i);
         const wantSet = new Set(wantIdx);
         const checkedOk = () => {
@@ -1897,7 +1865,7 @@
           return wantIdx.every(i => list[i] && list[i].checked);
         };
 
-        for (let step = 0; step < 4 && !checkedOk(); step++) {
+        for (let step = 0; step < 3 && !checkedOk(); step++) {
           if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
           const gg = liveGroup();
           const list = inputs(gg);
@@ -1905,7 +1873,12 @@
             .map((inp, i) => ({ inp, i, want: wantSet.has(i) }))
             .filter(x => x.inp && (x.inp.type === 'checkbox' ? (!!x.inp.checked !== x.want) : (x.want && !x.inp.checked)));
           if (!need.length) break;
+
           for (const { inp, want } of need) {
+            if (step === 2) {
+              mouseClick(labelEl(gg, inp) || inp);
+              continue;
+            }
             try { inp.click(); } catch (e) {}
             if (!!inp.checked !== want && inp.isConnected) {
               const lbl = labelEl(gg, inp);
@@ -1917,49 +1890,31 @@
               inp.dispatchEvent(new Event('change', { bubbles: true }));
             }
           }
+
           if (!checkedOk()) {
-            await sleep(50);
-            await settleDom(liveWrap(w) || w, 350, 70);
+            await waitDom(scopeOf(ensureWrap()), checkedOk, 250, stopped);
           }
         }
 
         if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
-        w = liveWrap(w) || w;
-        await settleDom(w, 260, 70);
-        w = liveWrap(w);
+        w = ensureWrap();
         if (!w) return { ok: false, retryable: true, why: 'Khung câu hỏi đã bị thay và không tìm lại được' };
         g = liveGroup();
-
         if (!checkedOk()) {
-          const gg = liveGroup();
-          const list = inputs(gg);
-          for (let i = 0; i < list.length; i++) {
-            const inp = list[i];
-            if (!inp) continue;
-            const want = wantSet.has(i);
-            const needToggle = inp.type === 'checkbox' ? (!!inp.checked !== want) : (want && !inp.checked);
-            if (needToggle) mouseClick(labelEl(gg, inp) || inp);
-          }
-          await sleep(100);
-          await settleDom(liveWrap(w) || w, 350, 70);
-          w = liveWrap(w) || w;
-          g = liveGroup();
-          if (!checkedOk()) {
-            return { ok: false, retryable: true, why: 'Bấm đáp án đúng nhưng ô không chịu chọn' };
-          }
+          return { ok: false, retryable: true, why: 'Bấm đáp án đúng nhưng ô không chịu chọn' };
         }
 
-        // chờ request lưu đáp án của chính câu này rảnh rồi mới bấm Gửi
-        await waitFor(() => !netBusy(hex) && (Date.now() - netLastDone(hex)) > 160, 5000, 60, stopped);
+        // Chỉ chờ nếu đang có request thực sự chưa xong của câu này (bỏ mốc chờ chết > 160ms)
+        await waitNetIdle({ hex }, 5000, stopped);
         if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
-        if (fromAI && !checkedOk()) return {review:'Lựa chọn đã thay đổi trước khi gửi.'};
+        if (fromAI && !checkedOk()) return { review: 'Lựa chọn đã thay đổi trước khi gửi.' };
 
-        /* 3) bấm Gửi */
-        w = liveWrap(w) || w;
+        /* 3) Bấm Gửi */
+        w = ensureWrap();
         g = liveGroup();
         let sub = submitButton(w);
         if (fromAI && (!sub || sub.disabled || sub.matches(':disabled,.disabled,[aria-disabled="true"]')))
-          return {review:'Đã chọn theo Gemini, nút Gửi chưa sẵn sàng.'};
+          return { review: 'Đã chọn theo Gemini, nút Gửi chưa sẵn sàng.' };
         if (!sub) return { ok: false, retryable: true, why: 'Không thấy nút Gửi trong khung câu hỏi' };
 
         if (sub.disabled) {
@@ -1967,8 +1922,11 @@
             try { inp.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
             try { inp.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
           }
-          await sleep(70);
-          w = liveWrap(w) || w;
+          await waitDom(scopeOf(w), () => {
+            const b = submitButton(ensureWrap());
+            return b && !b.disabled;
+          }, 120, stopped);
+          w = ensureWrap() || w;
           sub = submitButton(w) || sub;
         }
         if (sub.disabled) {
@@ -1977,8 +1935,13 @@
         }
 
         const before = problemSnapshot(w);
+        const scope = scopeOf(w);
+        const submitT0 = Date.now();
+
         const looksSubmitted = () => {
-          const ww = liveWrap(w);
+          // Nếu XHR problem_check của đúng câu này đã bắn đi → chắc chắn nút Gửi đã ăn
+          if (hex && netHasPending({ hex, submitOnly: true, strictHex: true, since: submitT0 })) return true;
+          const ww = ensureWrap();
           if (!ww) return false;
           const b = submitButton(ww);
           const txt = b ? clean(b) : '';
@@ -1993,51 +1956,49 @@
         };
 
         log('· Đã chọn đáp án đúng, bấm Gửi');
-        const submitT0 = Date.now();
         try { sub.click(); } catch (e) {}
 
-        let took = await waitFor(looksSubmitted, 600, 50, stopped);
+        let took = await waitDom(scope, looksSubmitted, 600, stopped);
 
         if (!fromAI && !took && !stopped() && !isGroupDone(liveGroup())) {
-          w = liveWrap(w) || w;
+          w = ensureWrap() || w;
           const b2 = submitButton(w);
           if (b2) {
             log('· Nút Gửi chưa ăn — bấm lại (mô phỏng chuột)');
             mouseClick(b2);
           }
-          took = await waitFor(looksSubmitted, 800, 60, stopped);
+          took = await waitDom(scope, looksSubmitted, 800, stopped);
         }
 
         if (!fromAI && !took && !stopped() && !isGroupDone(liveGroup()) && W.jQuery) {
-          w = liveWrap(w) || w;
+          w = ensureWrap() || w;
           const b3 = submitButton(w);
           if (b3) {
             log('· Vẫn chưa ăn — bấm lại bằng jQuery');
             try { W.jQuery(b3).trigger('click'); } catch (e) {}
           }
-          took = await waitFor(looksSubmitted, 800, 60, stopped);
+          took = await waitDom(scope, looksSubmitted, 800, stopped);
         }
 
         if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
         if (!took) log('· Đã bấm Gửi nhưng trang chưa có phản hồi (có thể mạng chậm)');
 
-        /* 4) chờ trang chấm xong */
-        const done = await waitFor(() => {
-          const ww = liveWrap(w);
+        /* 4) Chờ trang chấm xong (tức thì khi edX render kết quả) */
+        const done = await waitDom(scope, () => {
+          const ww = ensureWrap();
           if (!ww) return false;
           const gg = groups(ww)[gi];
           return gg && isGroupDone(gg);
-        }, 15000, 50, stopped);
+        }, 15000, stopped);
         if (stopped()) return { ok: false, aborted: true, why: 'đã dừng/thay trang' };
-        if (fromAI && !done) return {review:'Chưa xác nhận kết quả Gemini. Không tự gửi lại.'};
+        if (fromAI && !done) return { review: 'Chưa xác nhận kết quả Gemini. Không tự gửi lại.' };
         if (!done) return { ok: false, retryable: true, why: 'Đã bấm Gửi nhưng chưa thấy kết quả chấm (trang xử lý chậm hoặc nút Gửi chưa ăn)' };
 
         const saved = await waitServerSaved(hex, 20000, { since: submitT0 });
-        if (fromAI && !saved) return {review:'Chưa xác nhận lưu đáp án Gemini.'};
+        if (fromAI && !saved) return { review: 'Chưa xác nhận lưu đáp án Gemini.' };
         if (!saved) log('· Server chưa kịp ghi (problem_check chưa về) — chờ thêm chút');
 
-        bankForget(liveWrap(w) || w, gi);
-        await sleep(60);
+        bankForget(ensureWrap() || w, gi);
       }
       return { ok: true };
     }
@@ -2116,7 +2077,7 @@
           if (needsReview) { log("Giữ trang để kiểm tra câu chưa xác nhận."); break; }
           /* trang chưa render câu hỏi thì chờ chút */
           if (!all('.problems-wrapper').length) {
-            const appeared = await waitFor(() => all('.problems-wrapper').length > 0, 3000, 200, () => !QTI.auto);
+            const appeared = await waitDom(document.body, () => all('.problems-wrapper').length > 0, 3000, () => !QTI.auto);
             if (appeared) continue;
           }
 
@@ -2128,9 +2089,9 @@
             break;
           }
 
-          // chờ toàn bộ mạng rảnh hẳn rồi mới bấm Trang sau
-          await waitFor(() => !netHasPending({}), 2500, 50, () => !QTI.auto);
-          await sleep(CFG.nextDelay);
+          // chờ toàn bộ mạng rảnh hẳn bằng sự kiện rồi mới bấm Trang sau
+          await waitNetIdle({}, 2500, () => !QTI.auto);
+          if (CFG.nextDelay > 0) await sleep(CFG.nextDelay);
           if (!QTI.auto || !alive()) break;
           if (pendingOnPage().length) continue;
 
@@ -2138,10 +2099,9 @@
           if (!nb) { log('Không thấy nút "Trang sau" (có thể đang ở trang cuối). Đã dừng.'); break; }
           log('→ Bấm "Trang sau"…');
           try { nb.click(); } catch (e) {}
-          const changed = await waitFor(() => sigOfPage() !== sig, 15000, 80, () => !QTI.auto);
+          const changed = await waitDom(document.body, () => sigOfPage() !== sig, 15000, () => !QTI.auto);
           if (!QTI.auto || !alive()) break;
           if (!changed) { log('Bấm "Trang sau" mà trang không đổi — dừng.'); break; }
-          await sleep(90);
           hops++;
           if (hops > 800) { log('Dừng: đã đi quá nhiều trang.'); break; }
         }
