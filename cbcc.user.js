@@ -2207,7 +2207,7 @@
       '<div class="tio-head">' +
         '<div class="tio-brand">' +
           '<span class="tio-title">Tio Quiz · QTI</span>' +
-          '<span class="tio-ver">v4.7</span>' +
+          '<span class="tio-ver">v4.8</span>' +
         '</div>' +
         '<div class="tio-badges">' +
           '<span class="tio-chip tio-chip-sp" data-sp-badge title="Streamproof đang bật" style="display:none">SP</span>' +
