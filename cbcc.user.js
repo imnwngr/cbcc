@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CBCC · Tổng hợp (Vượt phòng chờ + Tio Quiz QTI/Gemini)
 // @namespace    tio.cbcc.allinone
-// @version      4.7
+// @version      4.8
 // @description  CBCC — Tio Quiz QTI/Gemini và chứng chỉ PDF.
 // @match        https://*.binhdanhocvuso.gov.vn/*
 // @exclude      https://cdn.binhdanhocvuso.gov.vn/*
